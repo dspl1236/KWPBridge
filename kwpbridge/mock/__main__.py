@@ -24,7 +24,7 @@ def main():
         description="KWPBridge mock ECU server for development and testing")
     parser.add_argument("--ecu",  "-e", default="7a",
                         choices=["7a", "aah", "digifant", "g60", "g40",
-                                 "m232", "aan", "aby", "adu",
+                                 "m232", "aan", "aby", "adu", "3b", "rr", "404",
                                  "me7", "awp", "aum", "auq", "bam",
                                  "27t", "s4", "agb", "are", "bes"],
                         help="ECU profile to simulate (default: 7a)")
@@ -63,6 +63,9 @@ def main():
         "aan":      "4A0907551AA M2.3.2 AAN 20vT",
         "aby":      "4A0907551AA M2.3.2 ABY 20vT (AAN mock)",
         "adu":      "4A0907551AA M2.3.2 ADU RS2 (AAN mock)",
+        "3b":       "447907404AA M2.3 3B 200 20V (early KW1281 dialect, group 000 + RAM window)",
+        "rr":       "447907404AA M2.3 RR UrQuattro 20V (3B mock)",
+        "404":      "447907404AA M2.3 3B/RR (3B mock)",
     }
     print("\n  KWPBridge Mock Server")
     print(f"  ECU:  {ecu_map[args.ecu]}")

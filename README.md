@@ -77,6 +77,7 @@ owns the serial port; all clients just subscribe over TCP.
 | 893-906-266-B | Hitachi MMS-04B | 7A 2.3 20v | Audi 80/90/Coupe (early, 2-plug, pre 03/90) |
 | 4A0-906-266 | Hitachi MMS100 | AAH 2.8 V6 12v | Audi 100/A6/UrS4 |
 | 8A0-906-266-A | Hitachi MMS-200 | AAH/ACK V6 | Audi A6/Coupe |
+| 447-907-404 / 857-907-404 / 895-907-404 | Bosch Motronic M2.3 | 3B / RR 2.2 20vT | Audi 200 20V, UrQuattro 20V, S2 (3B) — early dialect: 0x12 group read → 0xF4 raw block, plus read-RAM pseudo-group 100 |
 | 037-906-023 | Digifant 1 | PL/RV/G60/G40 | VW Corrado/Golf/Polo |
 | 037-906-025-ADY/AFT | Motronic 2.x | 2.0 8v | VW Golf/Jetta/Passat |
 | 4A0-907-551-AA/A | Bosch M2.3.2 | AAN 20vT 200hp | Audi 200 20vT / UrS4 |
@@ -565,6 +566,7 @@ Run a mock server from the command line:
 ```bash
 python -m kwpbridge.mock --ecu me7       # ME7 AWP 1.8T
 python -m kwpbridge.mock --ecu m232      # AAN M2.3.2
+python -m kwpbridge.mock --ecu 3b        # 3B/RR M2.3 (group 000 + RAM window)
 python -m kwpbridge.mock --ecu 7a        # 7A 20v
 ```
 

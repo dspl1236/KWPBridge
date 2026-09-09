@@ -1,0 +1,31 @@
+;
+; ***************************************************************
+; *  Audi 200 20V turbo (3B) / UrQuattro 20V (RR) / S2 3B         *
+; *  Bosch Motronic M2.3, ECU 447-907-404 / 857-907-404 / 895-907-404  *
+; *  ID string: "447907404 AA   MOTOR    PMC <coding> 0261200451 1267356462"
+; *                                                             *
+; *  Ross-Tech's 85-01.lbl redirect names this file but it was  *
+; *  never shipped.  Field list traced from the ECU firmware    *
+; *  (UrROM, github.com/dspl1236/UrROM, docs/3B_KW1281_RE.md).  *
+; *  2026-09-09                                                  *
+; ***************************************************************
+;
+; This ECU speaks the early KW1281 dialect: group read = title 0x12,
+; basic setting = title 0x11; both answer with a 0xF4 block of ten raw
+; bytes.  There is only one group (000) and no formula (0xE7) cells.
+; The list below is the firmware's own read list (3B calibration 0x64C3).
+;
+000,0,3B Engine Group 000 : General status (10 raw fields)
+000,1,Coolant temperature,raw x0.75-48 = degC (warm 184-215)
+000,2,Engine load,raw = fuel/ign map load axis (idle 20-30)
+000,3,Engine speed,raw x10 = rpm (saturates at 255 = 2550 rpm)
+000,4,Idle stabiliser range,raw
+000,5,Idle stabiliser zero point,raw
+000,6,Idle stabiliser load adjustment,raw
+000,7,Idle stabiliser control,raw
+000,8,Lambda control,128 = no correction
+000,9,Lambda adaptation,128 = no correction
+000,10,Ignition timing,raw x0.75-22.5 = deg BTDC (map units)
+;
+; Coding number: the third identification block reads "PMC n" where n is
+; the ECU's coding number 1..27 (coding plug class, see UrROM docs 3f).

@@ -28,6 +28,10 @@ BLK_BASIC_SET    = 0x28   # basic setting
 BLK_BASIC_RESP   = 0xF4   # basic setting response
 BLK_END          = 0x06   # end communication
 BLK_ID           = 0xF6   # identification string
+BLK_READ_RAM     = 0x01   # read RAM: data [count, page, addr]
+BLK_RAM_RESP     = 0xFE   # RAM contents response
+BLK_READ_GROUP_OLD = 0x12 # early-dialect group read (Bosch M2.3 3B/RR, 1989-91) -> 0xF4 block
+BLK_BASIC_SET_OLD  = 0x11 # early-dialect basic setting
 
 # Timing constants (seconds)
 INTER_BYTE_DELAY  = 0.001   # 1ms between bytes within a block

@@ -131,6 +131,8 @@ class MockServer:
                                       ECU_PART_NUMBER, ECU_COMPONENT, FAULT_CODES
         elif self.ecu in ("m232", "aan", "aby", "adu", "m2.3.2"):
             from .ecu_m232 import get_group_0, ECU_PART_NUMBER, ECU_COMPONENT, FAULT_CODES
+        elif self.ecu in ("3b", "rr", "404", "m23", "m2.3"):
+            from .ecu_3b import get_group_0, ECU_PART_NUMBER, ECU_COMPONENT, FAULT_CODES
         elif self.ecu in ("me7", "awp", "aum", "auq", "bam", "me7.5"):
             from .ecu_me7 import get_group_0, ECU_PART_NUMBER, ECU_COMPONENT, FAULT_CODES
         elif self.ecu in ("27t", "s4", "agb", "are", "bes", "me7.1"):
@@ -154,6 +156,13 @@ class MockServer:
                 self._get_all_groups = _get_group
             except ImportError:
                 pass
+        elif self.ecu in ("3b", "rr", "404", "m23", "m2.3"):
+            try:
+                from .ecu_3b import get_group as _get_group
+                self._get_all_groups   = _get_group
+                self._broadcast_groups = [100]     # group 0 is the base block
+            except ImportError:
+                pass
         elif self.ecu in ("me7", "awp", "aum", "auq", "bam", "me7.5"):
             try:
                 from .ecu_me7 import get_group as _get_group
@@ -174,10 +183,13 @@ class MockServer:
         # scenario_info available on 7A, Digifant, and M2.3.2 mocks
         self._get_scenario_info = None
         if self.ecu in ("7a", "digifant", "g60", "g40", "m232", "aan", "aby", "adu", "m2.3.2",
+                        "3b", "rr", "404", "m23", "m2.3",
                         "me7", "awp", "aum", "auq", "bam", "me7.5",
                         "27t", "s4", "agb", "are", "bes", "me7.1"):
             try:
                 mod_map = {"7a": "ecu_7a", "digifant": "ecu_digifant",
+                           "3b": "ecu_3b", "rr": "ecu_3b", "404": "ecu_3b",
+                           "m23": "ecu_3b", "m2.3": "ecu_3b",
                            "g60": "ecu_digifant", "g40": "ecu_digifant",
                            "me7": "ecu_me7", "awp": "ecu_me7", "aum": "ecu_me7",
                            "auq": "ecu_me7", "bam": "ecu_me7", "me7.5": "ecu_me7"}

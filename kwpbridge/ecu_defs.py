@@ -12,6 +12,32 @@ Structure:
 from dataclasses import dataclass, field
 
 
+@dataclass(frozen=True)
+class RawCell:
+    """One byte of a raw (0xF4) block: value = raw * scale + offset."""
+    label:  str
+    unit:   str = ""
+    scale:  float = 1.0
+    offset: float = 0.0
+
+    def decode(self, raw: int) -> float:
+        return raw * self.scale + self.offset
+
+
+@dataclass(frozen=True)
+class RamCell:
+    """One byte read from ECU memory with the KW1281 read-RAM command (0x01)."""
+    label:  str
+    page:   int          # 0 = internal RAM, 1 = ports, >=2 = external RAM page (page-2)
+    addr:   int
+    unit:   str = ""
+    scale:  float = 1.0
+    offset: float = 0.0
+
+    def decode(self, raw: int) -> float:
+        return raw * self.scale + self.offset
+
+
 @dataclass
 class ECUDef:
     """Definition for a single ECU variant."""
@@ -23,6 +49,12 @@ class ECUDef:
     faults:        dict[int, str]          # fault_code = description
     basic_settings: dict[int, str]         = field(default_factory=dict)
     notes:         str                     = ""
+    # Early KW1281 dialect (Bosch M2.3 1989-91): group read title 0x12 and a
+    # raw 0xF4 block instead of 0xE7 formula cells.
+    group_read_title: int                  = 0x29
+    raw_groups:    dict[int, list[RawCell]] = field(default_factory=dict)
+    # Pseudo-groups served by the read-RAM command instead of a group read.
+    ram_groups:    dict[int, list[RamCell]] = field(default_factory=dict)
 
 
 # ── 7A 20v — 893906266D (late) and 893906266B (early) ────────────────────────
@@ -1011,3 +1043,69 @@ ECU_MED91_VR6 = ECUDef(
 )
 
 ALL_ECU_DEFS.append(ECU_MED91_VR6)
+
+
+# ── Bosch M2.3 — 3B / RR / S2-3B (447-907-404 / 857-907-404 / 895-907-404) ──
+# Traced from the 3B firmware (UrROM docs/3B_KW1281_RE.md, 2026-09-09):
+#   ID blocks: "447907404 AA", "   MOTOR    ", "PMC <coding no.>",
+#              "0261200451", "1267356462"
+#   Request titles are the EARLY dialect: 0x12 group read / 0x11 basic
+#   setting, both answered by one 0xF4 block of 10 raw bytes whatever the
+#   group number.  0x01 read RAM ([count, page, addr] -> 0xFE, <=13 bytes),
+#   0x03 read ROM (-> 0xFD), 0x08 read ADC channel (-> 0xFB), 0x07 DTCs
+#   (-> 0xFC), 0x04 actuator test (-> 0xF5), 0x05 clear, 0x06 end.
+#   No 0xE7 formula cells.  Ross-Tech's 85-01.lbl redirect names a
+#   447-907-404.lbl that was never shipped; labels/modules/447-907-404.lbl
+#   is that file.
+
+_3B_RAW_GROUP0 = [
+    RawCell("Coolant temperature",          "°C",     0.75, -48.0),   # RAM 38h
+    RawCell("Engine load (map axis)",       "",       1.0,   0.0),    # RAM 3Fh
+    RawCell("Engine speed (/10, max 2550)", "RPM",   10.0,   0.0),    # RAM 3Bh
+    RawCell("Idle stabiliser range"),                                  # XRAM 3Fh
+    RawCell("Idle stabiliser zero point"),                             # XRAM 4Fh
+    RawCell("Idle stabiliser load adj"),                               # XRAM 47h
+    RawCell("Idle stabiliser control"),                                # XRAM 51h
+    RawCell("Lambda control (128 = 0)"),                               # XRAM 0Fh
+    RawCell("Lambda adaptation"),                                      # XRAM 07h
+    RawCell("Ignition timing",              "° BTDC", 0.75, -22.5),   # RAM 53h
+]
+
+_3B_RAM_GROUP100 = [
+    RamCell("Battery voltage (36h)",   0, 0x36, "V",      0.068, 0.0),
+    RamCell("Intake air temp (37h)",   0, 0x37, "°C",     0.75, -48.0),
+    RamCell("Coolant temp (38h)",      0, 0x38, "°C",     0.75, -48.0),
+    RamCell("Engine speed (3Ah ×40)",  0, 0x3A, "RPM",    40.0,  0.0),
+    RamCell("Engine load (3Fh)",       0, 0x3F, "",       1.0,   0.0),
+    RamCell("Ignition timing (53h)",   0, 0x53, "° BTDC", 0.75, -22.5),
+    RamCell("Ignition base (54h)",     0, 0x54, "° BTDC", 0.75, -22.5),
+]
+
+ECU_M23_3B = ECUDef(
+    part_numbers   = [
+        "447907404AA",   # 447-907-404-AA  Audi 200 20V (3B), 1991
+        "447907404A",    # 447-907-404-A   earlier 3B
+        "857907404B",    # 857-907-404-B   UrQuattro 20V (RR)
+        "895907404",     # 895-907-404     S2 (3B, B3 Coupe)
+        "895907404A",
+    ],
+    name           = "Bosch M2.3 — 3B / RR 20vT (447-907-404)",
+    address        = 0x01,
+    baud           = 9600,
+    groups         = {0: {i + 1: c.label for i, c in enumerate(_3B_RAW_GROUP0)},
+                      100: {i + 1: c.label for i, c in enumerate(_3B_RAM_GROUP100)}},
+    faults         = {},
+    group_read_title = 0x12,
+    raw_groups     = {0: _3B_RAW_GROUP0},
+    ram_groups     = {100: _3B_RAM_GROUP100},
+    notes          = (
+        "Bosch Motronic M2.3 (SAB80C535) — Audi 200 20V 3B, UrQuattro RR, S2 3B. "
+        "EARLY KW1281 dialect: group read is title 0x12 (basic setting 0x11) and the "
+        "answer is one 0xF4 block of 10 raw bytes for every group number; no 0xE7 cells. "
+        "Group 100 is a KWPBridge pseudo-group read with the 0x01 read-RAM command "
+        "(internal RAM 36h..3Fh, 53h..54h) so RPM (3Ah x40) and load (3Fh) arrive in "
+        "the fuel/ignition map's own axis units. Coding number is in ID block 3 ('PMC n'). "
+        "Baud 9600 assumed (untested on a car). Label file: labels/modules/447-907-404.lbl"
+    ),
+)
+ALL_ECU_DEFS.append(ECU_M23_3B)

@@ -33,6 +33,7 @@ from .constants  import (
     BLK_ACK, BLK_READ_GROUP, BLK_MEAS_VALUE,
     BLK_READ_DTC, BLK_DTC_RESP, BLK_CLEAR_DTC,
     BLK_BASIC_SET, BLK_BASIC_RESP, BLK_END, BLK_ID,
+    BLK_READ_RAM, BLK_RAM_RESP,
     CABLE_ROSS_TECH, CABLE_FTDI, CABLE_CH340, CABLE_AUTO,
     ADDR_ENGINE,
 )
@@ -391,8 +392,29 @@ class KWP1281:
             if not self._connected:
                 raise KWPError("Not connected")
 
-            self._send_block(BLK_READ_GROUP, [group])
+            ecu = self._ecu_def
+            # Pseudo-group served by read-RAM (early Bosch M2.3 ECUs)
+            if ecu is not None and group in ecu.ram_groups:
+                return self._read_ram_group(group, ecu.ram_groups[group])
+
+            title = ecu.group_read_title if ecu is not None else BLK_READ_GROUP
+            self._send_block(title, [group])
             block_type, data = self._receive_block()
+
+            # Raw 0xF4 block (early dialect: one byte per cell, no formula)
+            if block_type == BLK_BASIC_RESP and ecu is not None and group in ecu.raw_groups:
+                defs = ecu.raw_groups[group]
+                cells = []
+                for i, raw in enumerate(data):
+                    d = defs[i] if i < len(defs) else None
+                    value = d.decode(raw) if d else float(raw)
+                    unit = d.unit if d else ""
+                    disp = f"{value:.1f} {unit}".strip() if unit else f"{value:.0f}"
+                    cells.append(MeasuringCell(
+                        index=i + 1, formula=0x00, raw_a=raw, raw_b=0,
+                        value=value, unit=unit, display=disp,
+                        label=d.label if d else f"Group {group} Cell {i + 1}"))
+                return MeasuringBlock(group=group, cells=cells)
 
             if block_type != BLK_MEAS_VALUE:
                 raise KWPError(f"Expected meas value block 0xE7, "
@@ -415,6 +437,46 @@ class KWP1281:
                 ))
 
             return MeasuringBlock(group=group, cells=cells)
+
+    def read_ram(self, page: int, addr: int, count: int) -> list[int]:
+        """
+        KW1281 read RAM (title 0x01, data [count, page, addr]) -> 0xFE block.
+
+        Early Bosch M2.3 ECUs answer at most 13 bytes per block and page
+        through a longer request on repeated calls; this reads in <=13-byte
+        windows so each call is self-contained.  Caller must hold the lock.
+        """
+        out: list[int] = []
+        while len(out) < count:
+            n = min(13, count - len(out))
+            self._send_block(BLK_READ_RAM, [n, page & 0xFF, (addr + len(out)) & 0xFF])
+            block_type, data = self._receive_block()
+            if block_type != BLK_RAM_RESP:
+                raise KWPError(f"Expected RAM block 0xFE, got 0x{block_type:02X}")
+            if not data:
+                break
+            out.extend(data[:n])
+        return out
+
+    def _read_ram_group(self, group: int, defs) -> MeasuringBlock:
+        """Serve a pseudo-group from one read-RAM window per memory page."""
+        by_page: dict[int, tuple[int, int]] = {}
+        for d in defs:
+            lo, hi = by_page.get(d.page, (d.addr, d.addr))
+            by_page[d.page] = (min(lo, d.addr), max(hi, d.addr))
+        mem: dict[tuple[int, int], int] = {}
+        for page, (lo, hi) in by_page.items():
+            data = self.read_ram(page, lo, hi - lo + 1)
+            for i, b in enumerate(data):
+                mem[(page, lo + i)] = b
+        cells = []
+        for i, d in enumerate(defs):
+            raw = mem.get((d.page, d.addr), 0)
+            value = d.decode(raw)
+            disp = f"{value:.1f} {d.unit}".strip() if d.unit else f"{value:.0f}"
+            cells.append(MeasuringCell(index=i + 1, formula=0x00, raw_a=raw, raw_b=0,
+                                       value=value, unit=d.unit, display=disp, label=d.label))
+        return MeasuringBlock(group=group, cells=cells)
 
     def read_faults(self) -> list[FaultCode]:
         """
