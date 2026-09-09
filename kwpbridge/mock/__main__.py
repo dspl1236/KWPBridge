@@ -24,6 +24,7 @@ def main():
         description="KWPBridge mock ECU server for development and testing")
     parser.add_argument("--ecu",  "-e", default="7a",
                         choices=["7a", "aah", "digifant", "g60", "g40",
+                                 "m232", "aan", "aby", "adu",
                                  "me7", "awp", "aum", "auq", "bam",
                                  "27t", "s4", "agb", "are", "bes"],
                         help="ECU profile to simulate (default: 7a)")
@@ -58,6 +59,10 @@ def main():
         "agb":      "8D0907551M  ME7.1 AGB 2.7T 250hp S4 B5",
         "are":      "8D0907551M  ME7.1 ARE 2.7T 265hp (AGB mock)",
         "bes":      "8D0907551M  ME7.1 BES 2.7T 250hp (AGB mock)",
+        "m232":     "4A0907551AA M2.3.2 AAN/ABY 20vT (groups 1-8)",
+        "aan":      "4A0907551AA M2.3.2 AAN 20vT",
+        "aby":      "4A0907551AA M2.3.2 ABY 20vT (AAN mock)",
+        "adu":      "4A0907551AA M2.3.2 ADU RS2 (AAN mock)",
     }
     print("\n  KWPBridge Mock Server")
     print(f"  ECU:  {ecu_map[args.ecu]}")
