@@ -127,8 +127,11 @@ def main():
                         metavar="N",
                         help="Retries per protocol in auto mode (default: 2)")
     parser.add_argument("--groups", "-g", nargs="+", type=int,
-                        default=[1, 2, 3, 4],
-                        help="Measuring block groups to poll (default: 1 2 3 4)")
+                        default=None,
+                        help="Measuring block groups to poll (default: 1 2 3 4, or the "
+                             "ECU definition's groups for early-dialect ECUs such as the 3B)")
+    parser.add_argument("--baud", type=int, nargs="+", default=None, metavar="BAUD",
+                        help="KWP1281 baud rate(s) to try (default: 10400 then 9600)")
     parser.add_argument("--tcp-port", type=int, default=DEFAULT_PORT,
                         help=f"TCP port for IPC (default: {DEFAULT_PORT})")
     parser.add_argument("--ecu-address", type=lambda x: int(x, 0),
@@ -173,6 +176,7 @@ def main():
         poll_interval    = 1.0 / args.poll_hz,
         protocol         = args.protocol,
         detect_attempts  = args.detect_attempts,
+        bauds            = args.baud,
     )
 
     proto_desc = {
@@ -183,7 +187,8 @@ def main():
     print(f"KWPBridge v{__version__}")
     print(f"  Serial port:  {args.port}  (cable={args.cable})")
     print(f"  Protocol:     {proto_desc.get(args.protocol, args.protocol)}")
-    print(f"  Poll groups:  {args.groups}  @ {args.poll_hz:.0f} Hz")
+    print(f"  Poll groups:  {args.groups or 'auto'}  @ {args.poll_hz:.0f} Hz")
+    print(f"  KWP1281 baud: {args.baud or '10400, 9600 (auto)'}")
     print(f"  TCP port:     {args.tcp_port}")
     print(f"  ECU address:  0x{args.ecu_address:02X}")
     print(f"\nClients connect to 127.0.0.1:{args.tcp_port}")

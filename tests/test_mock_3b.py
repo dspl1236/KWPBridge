@@ -20,14 +20,14 @@ class Test3BMock:
         cells = get_group_0(100.0)
         assert len(cells) == 10
         assert cells[2]["unit"] == "RPM" and cells[2]["value"] <= 2550
-        assert cells[9]["unit"] == "° BTDC"
+        assert 30 <= cells[9]["value"] <= 40          # ECU units: tester idle spec 35-37
 
     def test_any_group_number_returns_the_same_block(self):
         assert [c["value"] for c in get_group(5, 100.0)] == [c["value"] for c in get_group(0, 100.0)]
 
     def test_ram_window_group_100(self):
         cells = get_group(100, 100.0)
-        assert len(cells) == 7
+        assert len(cells) == 9
         labels = [c["label"] for c in cells]
         assert any("3Ah" in l for l in labels) and any("3Fh" in l for l in labels)
         rpm = next(c for c in cells if "3Ah" in c["label"])
@@ -55,6 +55,26 @@ class Test3BEcuDef:
         assert len(ECU_M23_3B.raw_groups[0]) == 10
         assert 100 in ECU_M23_3B.ram_groups
         ect = ECU_M23_3B.raw_groups[0][0]
-        assert abs(ect.decode(184) - 90.0) < 0.01
-        ign = ECU_M23_3B.raw_groups[0][9]
-        assert abs(ign.decode(30) - 0.0) < 0.01
+        assert abs(ect.decode(184) - 79.8) < 0.01        # 0.7*(raw-70): tester 184-215 = warm
+        assert abs(ect.decode(215) - 101.5) < 0.01
+
+    def test_derived_ignition_matches_tester_idle(self):
+        fn = ECU_M23_3B.derived[100]
+        # 54h = 67, XRAM5F = 80 -> b = 67 + 47 = 114 -> 0.75 * 13 = 9.75 deg (idle spec 8-12)
+        out = fn({(0, 0x54): 67, (2, 0x5F): 80})
+        assert out and out[0][1] == "° BTDC" and abs(out[0][2] - 9.75) < 0.01
+        assert fn({(0, 0x54): 67}) == []
+
+
+class Test3BServerPlumbing:
+
+    def test_detector_default_bauds(self):
+        from kwpbridge.protocol_detect import ProtocolDetector
+        d = ProtocolDetector(port="COM99")
+        assert d.bauds == [10400, 9600]
+        assert ProtocolDetector(port="COM99", bauds=[9600]).bauds == [9600]
+
+    def test_server_auto_groups_flag(self):
+        from kwpbridge.server import KWPServer
+        assert KWPServer(serial_port="COM99")._groups_user_set is False
+        assert KWPServer(serial_port="COM99", groups=[1])._groups_user_set is True

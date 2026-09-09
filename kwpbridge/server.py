@@ -63,9 +63,12 @@ class KWPServer:
         poll_interval:  float      = 1.0 / IPC_UPDATE_HZ,
         protocol:       str        = PROTO_AUTO,
         detect_attempts: int       = 2,
+        bauds:          list[int] | None = None,
     ):
         self.serial_port    = serial_port
+        self._groups_user_set = bool(groups)
         self.groups         = groups or [1, 2, 3, 4]
+        self.bauds          = bauds
         self.ecu_address    = ecu_address
         self.cable_type     = cable_type
         self.tcp_port       = tcp_port
@@ -156,6 +159,7 @@ class KWPServer:
                         ecu_address    = self.ecu_address,
                         max_attempts   = self.detect_attempts,
                         on_status      = self._on_detect_status,
+                        bauds          = self.bauds,
                     )
                     result = detector.run()
 
@@ -173,6 +177,13 @@ class KWPServer:
                             f"ECU connected via {result.protocol}: "
                             f"{result.ecu_id.part_number}"
                         )
+                        # Early-dialect ECUs (3B/RR): poll their raw block and
+                        # RAM pseudo-groups unless the user chose groups.
+                        ecu_def = getattr(self._kwp, "_ecu_def", None)
+                        if (ecu_def is not None and not self._groups_user_set
+                                and (ecu_def.raw_groups or ecu_def.ram_groups)):
+                            self.groups = sorted(set(ecu_def.raw_groups) | set(ecu_def.ram_groups))
+                            log.info(f"Poll groups set from ECU definition: {self.groups}")
                         self._broadcast_state()
                     else:
                         self._state.error = result.summary()

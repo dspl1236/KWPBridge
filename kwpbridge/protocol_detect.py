@@ -95,6 +95,7 @@ class ProtocolDetector:
         ecu_address:    int   = 0x01,
         max_attempts:   int   = 2,
         on_status:      object = None,
+        bauds:          list[int] | None = None,
     ):
         self.port           = port
         self.cable_type     = cable_type
@@ -102,6 +103,10 @@ class ProtocolDetector:
         self.ecu_address    = ecu_address
         self.max_attempts   = max_attempts
         self._on_status     = on_status
+        # KWP1281 baud rates to try, in order (None = KWP1281_BAUDS)
+        from .constants import KWP1281_BAUDS
+        self.bauds          = list(bauds) if bauds else list(KWP1281_BAUDS)
+        self._current_baud  = None
 
     def run(self) -> DetectResult:
         """
@@ -127,11 +132,16 @@ class ProtocolDetector:
             result.attempts[proto] = 0
             result.errors[proto]   = []
 
+            # KWP1281: each attempt cycles through the baud list (10400, 9600, ...)
+            bauds = self.bauds if proto == PROTO_KWP1281 else [None]
             for attempt in range(1, self.max_attempts + 1):
                 result.attempts[proto] = attempt
+                baud = bauds[(attempt - 1) % len(bauds)]
                 self._status(
-                    f"  {proto}  attempt {attempt}/{self.max_attempts}…")
+                    f"  {proto}  attempt {attempt}/{self.max_attempts}"
+                    + (f" @ {baud} baud" if baud else "") + "…")
                 try:
+                    self._current_baud = baud
                     conn, ecu_id = self._try_protocol(proto)
                     result.success    = True
                     result.protocol   = proto
@@ -156,10 +166,13 @@ class ProtocolDetector:
         """
         Attempt a single connection with the given protocol.
         Returns (connection_object, ecu_id) on success, raises on failure.
+        KWP1281 uses self._current_baud (set by run() from the baud list).
         """
         if proto == PROTO_KWP1281:
             from .protocol import KWP1281
-            kwp = KWP1281(port=self.port, cable_type=self.cable_type)
+            baud = getattr(self, "_current_baud", None)
+            kw = {"baud": baud} if baud else {}
+            kwp = KWP1281(port=self.port, cable_type=self.cable_type, **kw)
             ecu_id = kwp.connect(self.ecu_address)
             return kwp, ecu_id
 

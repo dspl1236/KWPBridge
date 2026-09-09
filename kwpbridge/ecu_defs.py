@@ -55,6 +55,9 @@ class ECUDef:
     raw_groups:    dict[int, list[RawCell]] = field(default_factory=dict)
     # Pseudo-groups served by the read-RAM command instead of a group read.
     ram_groups:    dict[int, list[RamCell]] = field(default_factory=dict)
+    # Extra cells computed from the raw bytes of a RAM pseudo-group:
+    #   derived[group] = fn(raw: dict[(page, addr) -> int]) -> [(label, unit, value), ...]
+    derived:       dict[int, "object"]      = field(default_factory=dict)
 
 
 # ── 7A 20v — 893906266D (late) and 893906266B (early) ────────────────────────
@@ -1059,7 +1062,12 @@ ALL_ECU_DEFS.append(ECU_MED91_VR6)
 #   is that file.
 
 _3B_RAW_GROUP0 = [
-    RawCell("Coolant temperature",          "°C",     0.75, -48.0),   # RAM 38h
+    # Decodes are the ECU's own KW1281 formulas as found in the ABY's E7 cell
+    # builders (same RAM variables, same firmware family):
+    #   ECT: formula 5, a=7, b=38h+30  -> 0.7*(raw-70) degC
+    #   RPM: 3Bh = 3Ah<<2, 3Ah is formula 1 a=200 -> 40 rpm/count, so 3Bh = rpm/10
+    #   IGN: 53h is 54h*144/256; degrees need 54h and XRAM 5Fh (see group 100)
+    RawCell("Coolant temperature",          "°C",     0.7,  -49.0),   # RAM 38h
     RawCell("Engine load (map axis)",       "",       1.0,   0.0),    # RAM 3Fh
     RawCell("Engine speed (/10, max 2550)", "RPM",   10.0,   0.0),    # RAM 3Bh
     RawCell("Idle stabiliser range"),                                  # XRAM 3Fh
@@ -1068,18 +1076,29 @@ _3B_RAW_GROUP0 = [
     RawCell("Idle stabiliser control"),                                # XRAM 51h
     RawCell("Lambda control (128 = 0)"),                               # XRAM 0Fh
     RawCell("Lambda adaptation"),                                      # XRAM 07h
-    RawCell("Ignition timing",              "° BTDC", 0.75, -22.5),   # RAM 53h
+    RawCell("Ignition timing (53h, ECU units; idle 35-37)"),          # RAM 53h
 ]
 
 _3B_RAM_GROUP100 = [
-    RamCell("Battery voltage (36h)",   0, 0x36, "V",      0.068, 0.0),
-    RamCell("Intake air temp (37h)",   0, 0x37, "°C",     0.75, -48.0),
-    RamCell("Coolant temp (38h)",      0, 0x38, "°C",     0.75, -48.0),
-    RamCell("Engine speed (3Ah ×40)",  0, 0x3A, "RPM",    40.0,  0.0),
-    RamCell("Engine load (3Fh)",       0, 0x3F, "",       1.0,   0.0),
-    RamCell("Ignition timing (53h)",   0, 0x53, "° BTDC", 0.75, -22.5),
-    RamCell("Ignition base (54h)",     0, 0x54, "° BTDC", 0.75, -22.5),
+    RamCell("Battery voltage (36h)",   0, 0x36, "V",   0.068, 0.0),
+    RamCell("Intake air temp (37h)",   0, 0x37, "°C",  0.7,  -49.0),
+    RamCell("Coolant temp (38h)",      0, 0x38, "°C",  0.7,  -49.0),
+    RamCell("Engine speed (3Ah ×40)",  0, 0x3A, "RPM", 40.0,  0.0),
+    RamCell("Engine load (3Fh)",       0, 0x3F, "",    1.0,   0.0),
+    RamCell("Ignition 53h (raw)",      0, 0x53),
+    RamCell("Ignition base 54h (raw)", 0, 0x54),
+    RamCell("Ignition corr XRAM 5Fh (raw)", 2, 0x5F),   # page 2 = external RAM page 0
 ]
+
+
+def _3b_derived(raw: dict) -> list:
+    """ABY group-1 cell-4 formula: 0.75 * |54h + max(0, 127 - XRAM5F) - 127| degBTDC."""
+    b54 = raw.get((0, 0x54)); x5f = raw.get((2, 0x5F))
+    if b54 is None or x5f is None:
+        return []
+    b = min(255, b54 + max(0, 127 - x5f))
+    return [("Ignition timing (computed)", "° BTDC", round(0.75 * abs(b - 127), 2))]
+
 
 ECU_M23_3B = ECUDef(
     part_numbers   = [
@@ -1093,19 +1112,23 @@ ECU_M23_3B = ECUDef(
     address        = 0x01,
     baud           = 9600,
     groups         = {0: {i + 1: c.label for i, c in enumerate(_3B_RAW_GROUP0)},
-                      100: {i + 1: c.label for i, c in enumerate(_3B_RAM_GROUP100)}},
+                      100: {**{i + 1: c.label for i, c in enumerate(_3B_RAM_GROUP100)},
+                            len(_3B_RAM_GROUP100) + 1: "Ignition timing (computed)"}},
     faults         = {},
     group_read_title = 0x12,
     raw_groups     = {0: _3B_RAW_GROUP0},
     ram_groups     = {100: _3B_RAM_GROUP100},
+    derived        = {100: _3b_derived},
     notes          = (
         "Bosch Motronic M2.3 (SAB80C535) — Audi 200 20V 3B, UrQuattro RR, S2 3B. "
         "EARLY KW1281 dialect: group read is title 0x12 (basic setting 0x11) and the "
         "answer is one 0xF4 block of 10 raw bytes for every group number; no 0xE7 cells. "
         "Group 100 is a KWPBridge pseudo-group read with the 0x01 read-RAM command "
-        "(internal RAM 36h..3Fh, 53h..54h) so RPM (3Ah x40) and load (3Fh) arrive in "
-        "the fuel/ignition map's own axis units. Coding number is in ID block 3 ('PMC n'). "
-        "Baud 9600 assumed (untested on a car). Label file: labels/modules/447-907-404.lbl"
+        "(internal RAM 36h..3Fh, 53h..54h, external RAM 5Fh); RPM (3Ah x40) and load "
+        "(3Fh) arrive in the fuel/ignition map's own axis units and the last cell is the "
+        "ECU's own ignition formula (ABY E7 group 1 cell 4). Coding number is in ID block "
+        "3 ('PMC n'). Baud 9600 assumed (untested on a car). "
+        "Label file: labels/modules/447-907-404.lbl"
     ),
 )
 ALL_ECU_DEFS.append(ECU_M23_3B)

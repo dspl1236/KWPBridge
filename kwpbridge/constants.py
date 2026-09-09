@@ -7,6 +7,7 @@ DEFAULT_PORT = 50266
 
 # K-line baud rate for KWP1281
 KWP_BAUD = 10400
+KWP1281_BAUDS = [10400, 9600]   # detection order; early Bosch M2.3 (3B/RR) may answer at 9600
 
 # ECU module addresses (KWP1281 logical IDs)
 ADDR_ENGINE      = 0x01

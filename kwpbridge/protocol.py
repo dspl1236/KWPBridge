@@ -401,9 +401,11 @@ class KWP1281:
             self._send_block(title, [group])
             block_type, data = self._receive_block()
 
-            # Raw 0xF4 block (early dialect: one byte per cell, no formula)
-            if block_type == BLK_BASIC_RESP and ecu is not None and group in ecu.raw_groups:
-                defs = ecu.raw_groups[group]
+            # Raw 0xF4 block (early dialect: one byte per cell, no formula).
+            # These ECUs answer every group number with their one block, so
+            # fall back to the group-0 definition for any other number.
+            if block_type == BLK_BASIC_RESP and ecu is not None and ecu.raw_groups:
+                defs = ecu.raw_groups.get(group) or ecu.raw_groups.get(0) or []
                 cells = []
                 for i, raw in enumerate(data):
                     d = defs[i] if i < len(defs) else None
@@ -476,6 +478,12 @@ class KWP1281:
             disp = f"{value:.1f} {d.unit}".strip() if d.unit else f"{value:.0f}"
             cells.append(MeasuringCell(index=i + 1, formula=0x00, raw_a=raw, raw_b=0,
                                        value=value, unit=d.unit, display=disp, label=d.label))
+        fn = self._ecu_def.derived.get(group) if self._ecu_def is not None else None
+        if fn is not None:
+            for label, unit, value in fn(mem):
+                disp = f"{value:.1f} {unit}".strip() if unit else f"{value:.0f}"
+                cells.append(MeasuringCell(index=len(cells) + 1, formula=0x00, raw_a=0, raw_b=0,
+                                           value=float(value), unit=unit, display=disp, label=label))
         return MeasuringBlock(group=group, cells=cells)
 
     def read_faults(self) -> list[FaultCode]:

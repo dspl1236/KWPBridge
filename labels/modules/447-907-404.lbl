@@ -16,16 +16,18 @@
 ; The list below is the firmware's own read list (3B calibration 0x64C3).
 ;
 000,0,3B Engine Group 000 : General status (10 raw fields)
-000,1,Coolant temperature,raw x0.75-48 = degC (warm 184-215)
+000,1,Coolant temperature,0.7 x (raw-70) = degC (idle 184-215 = 80-102 degC)
 000,2,Engine load,raw = fuel/ign map load axis (idle 20-30)
-000,3,Engine speed,raw x10 = rpm (saturates at 255 = 2550 rpm)
-000,4,Idle stabiliser range,raw
-000,5,Idle stabiliser zero point,raw
-000,6,Idle stabiliser load adjustment,raw
-000,7,Idle stabiliser control,raw
-000,8,Lambda control,128 = no correction
-000,9,Lambda adaptation,128 = no correction
-000,10,Ignition timing,raw x0.75-22.5 = deg BTDC (map units)
+000,3,Engine speed,raw x10 = rpm (idle 77-83; saturates at 255 = 2550 rpm)
+000,4,Idle stabiliser range,raw (idle 121-135)
+000,5,Idle stabiliser zero point,raw (idle 70-125)
+000,6,Idle stabiliser load adjustment,raw (idle 123-137)
+000,7,Idle stabiliser control,raw (idle 41-61)
+000,8,Lambda control,128 = no correction (idle 123-133)
+000,9,Lambda adaptation,128 = no correction (idle 100-141)
+000,10,Ignition timing,ECU units (idle 35-37 = 8-12 deg BTDC per Bentley); = 54h x 144/256
 ;
+; Idle ranges: Paul Nugent's 895-907-551.lbl group 000 (ABY, same list) and a
+; VCDS log with the PCI\447-907-404.lbl (audidrivers.de t=552).
 ; Coding number: the third identification block reads "PMC n" where n is
 ; the ECU's coding number 1..27 (coding plug class, see UrROM docs 3f).
