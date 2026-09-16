@@ -1079,6 +1079,21 @@ _3B_RAW_GROUP0 = [
     RawCell("Ignition timing (53h, ECU units; idle 35-37)"),          # RAM 53h
 ]
 
+# Group 101: the MAF / load path (UrROM docs/3B_load_headroom_RE.md).  Pulses per
+# crank segment (Timer 1 count), the auto-ranged pulse rate 4Bh, the linearisation
+# offset 46h, air per rev 40h:41h, LOAD, rpm.  Feeds urrom.cli maf-swap.
+_3B_RAM_GROUP101 = [
+    RamCell("MAF pulses hi (42h)",       0, 0x42),
+    RamCell("MAF pulses lo (43h)",       0, 0x43),
+    RamCell("MAF pulse rate (4Bh)",      0, 0x4B),
+    RamCell("MAF lin. offset (46h)",     0, 0x46),
+    RamCell("Air/rev hi (40h)",          0, 0x40),
+    RamCell("Air/rev lo (41h)",          0, 0x41),
+    RamCell("Engine load (3Fh)",         0, 0x3F, "",    1.0,  0.0),
+    RamCell("Engine speed (3Ah ×40)",    0, 0x3A, "RPM", 40.0, 0.0),
+]
+
+
 _3B_RAM_GROUP100 = [
     RamCell("Battery voltage (36h)",   0, 0x36, "V",   0.068, 0.0),
     RamCell("Intake air temp (37h)",   0, 0x37, "°C",  0.7,  -49.0),
@@ -1117,7 +1132,7 @@ ECU_M23_3B = ECUDef(
     faults         = {},
     group_read_title = 0x12,
     raw_groups     = {0: _3B_RAW_GROUP0},
-    ram_groups     = {100: _3B_RAM_GROUP100},
+    ram_groups     = {100: _3B_RAM_GROUP100, 101: _3B_RAM_GROUP101},
     derived        = {100: _3b_derived},
     notes          = (
         "Bosch Motronic M2.3 (SAB80C535) — Audi 200 20V 3B, UrQuattro RR, S2 3B. "
