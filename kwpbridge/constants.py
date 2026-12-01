@@ -75,7 +75,15 @@ KWP2000_NEG_RESPONSE        = 0x7F
 
 # KWP2000 tester/ECU addresses
 KWP2000_TESTER_ADDR         = 0xF1
-KWP2000_ECU_ADDR            = 0x01   # engine ECU (same as KWP1281)
+KWP2000_ECU_ADDR            = 0x01   # engine ECU (same as KWP1281); default header target
+
+# ISO 14230 header target(s) to try for a given module address.  Modules not
+# listed answer under their own address.  Known exception: a Bosch/ATE MK60
+# ABS is woken at 0x03 but the frames that get an answer carry header
+# target 0x28 (kw1281test, Kwp2000Addressing.cs).  PROVISIONAL: reported
+# there, not confirmed on this project's own hardware.  connect() tries the
+# tuple in order and keeps the first target that starts a session.
+KWP2000_HEADER_TARGETS      = {ADDR_ABS: (ADDR_ABS, 0x28)}
 
 # Header format byte — ISO 14230
 # 0x80 = physical addressing, no length in header
