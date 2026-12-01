@@ -31,6 +31,11 @@ Addressing:
   - Some modules answer under a different header target than the address
     they are woken at; KWP2000_HEADER_TARGETS lists the known cases and
     connect() tries them in order (first one that starts a session wins).
+    Confirmed on an Audi TT 8N (issue #1): MK60 ABS 0x03 -> 0x28; its
+    ME7.5 engine answers at 0x10 rather than 0x01.
+  - startDiagnosticSession offers the bytes in KWP2000_SESSION_TYPES
+    (0x89, 0x81, 0x86) until the ECU accepts one.  A header target that
+    stays silent is not retried with other session bytes.
 
 References:
   - ISO 14230-3 (KWP2000 application layer)
@@ -55,7 +60,7 @@ from .constants import (
     KWP2000_TESTER_PRESENT, KWP2000_READ_DATA_LOCAL,
     KWP2000_READ_DTC_STATUS, KWP2000_CLEAR_DTC,
     KWP2000_READ_ECU_ID,
-    KWP2000_SESSION_DEFAULT,
+    KWP2000_SESSION_DEFAULT, KWP2000_SESSION_TYPES,
     KWP2000_POS_OFFSET, KWP2000_NEG_RESPONSE,
     KWP2000_TESTER_ADDR, KWP2000_ECU_ADDR, KWP2000_HEADER_TARGETS,
     KWP2000_FMT_PHYSICAL,
@@ -123,6 +128,7 @@ class KWP2000:
 
         self._ser:        serial.Serial | None = None
         self._target:     int   = KWP2000_ECU_ADDR   # ISO 14230 header target
+        self._session_type: int = KWP2000_SESSION_DEFAULT  # byte accepted by 0x10
         self._ecu_def                         = None
         self._ecu_id:     ECUIdentification | None = None
         self._connected:  bool  = False
@@ -230,6 +236,11 @@ class KWP2000:
     def target(self) -> int:
         """ISO 14230 header target byte in use (set by connect())."""
         return self._target
+
+    @property
+    def session_type(self) -> int:
+        """startDiagnosticSession byte the ECU accepted (set by connect())."""
+        return self._session_type
 
     def read_group(self, group: int) -> MeasuringBlock:
         """
@@ -378,15 +389,37 @@ class KWP2000:
             return False
         return True
 
-    def _start_session(self):
-        """Send startDiagnosticSession (0x10 0x89) and verify response."""
-        response = self._send_request(
-            KWP2000_START_SESSION, data=[KWP2000_SESSION_DEFAULT])
+    def _start_session(self, session_types=None):
+        """Send startDiagnosticSession (0x10 <type>) and verify the response.
+
+        Offers each byte of ``session_types`` (default: the accepted byte
+        from a previous call first, then KWP2000_SESSION_TYPES) and keeps
+        the first one the ECU takes.  A negative response moves on to the
+        next byte; a timeout (silent target) raises straight away so that
+        connect() can move to the next header target.
+        """
+        if session_types is None:
+            session_types = [self._session_type] + [
+                t for t in KWP2000_SESSION_TYPES if t != self._session_type]
         expected = KWP2000_START_SESSION + KWP2000_POS_OFFSET  # 0x50
-        if not response or response[0] != expected:
-            raise KWP2000Error(
-                f"Session start failed. Response: {response!r}")
-        log.debug("Diagnostic session started (ecuDefault 0x89)")
+        rejected = []
+        for stype in session_types:
+            try:
+                response = self._send_request(
+                    KWP2000_START_SESSION, data=[stype])
+            except NegativeResponseError as e:
+                rejected.append(f"0x{stype:02X} (NRC 0x{e.nrc:02X})")
+                log.debug(f"Session type 0x{stype:02X} rejected: {e}")
+                continue
+            if not response or response[0] != expected:
+                raise KWP2000Error(
+                    f"Session start failed. Response: {response!r}")
+            self._session_type = stype
+            log.debug(f"Diagnostic session started (type 0x{stype:02X})")
+            return
+        raise KWP2000Error(
+            "Session start failed: every session type rejected: "
+            + ", ".join(rejected))
 
     def _read_ecu_id(self) -> ECUIdentification:
         """Read ECU identification string (local ID 0x9B)."""
