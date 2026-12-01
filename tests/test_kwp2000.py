@@ -1,0 +1,216 @@
+"""Tests for kwp2000.py — header target addressing and fast-init break handling.
+
+Covers KWPBridge issue #1: the ISO 14230 header target used to be the engine
+address regardless of connect(address), and fast init called setBreak(),
+which pyserial 3.x no longer provides.
+"""
+
+import inspect
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from kwpbridge import kwp2000 as k2
+from kwpbridge.constants import (
+    ADDR_ENGINE, ADDR_ABS, ADDR_INSTRUMENTS, CABLE_FTDI, CABLE_ROSS_TECH,
+    KWP2000_FAST_INIT_LOW_MS, KWP2000_HEADER_TARGETS, KWP2000_TESTER_ADDR,
+    KWP2000_FMT_PHYSICAL,
+)
+from kwpbridge.kwp2000 import KWP2000, KWP2000Error
+
+ENGINE_ONLY = {0x01: b"8D0907551M"}
+
+
+class FakeSerial:
+    """Scripted K-line: answers a request only when its header target is in
+    ``answers``; otherwise the read times out (returns short)."""
+
+    answers = dict(ENGINE_ONLY)   # header target -> part number
+
+    def __init__(self, *args, **kwargs):
+        self.is_open = True
+        self.writes: list[bytes] = []
+        self.break_log: list[bool] = []
+        self.sent_breaks: list[float] = []
+        self._rx = b""
+        self._break = False
+
+    # -- pyserial surface used by KWP2000 --------------------------------
+    @property
+    def break_condition(self) -> bool:
+        return self._break
+
+    @break_condition.setter
+    def break_condition(self, level: bool):
+        self._break = bool(level)
+        self.break_log.append(bool(level))
+
+    def send_break(self, duration=0.25):
+        self.sent_breaks.append(duration)
+
+    def reset_input_buffer(self):
+        pass
+
+    def write(self, data: bytes):
+        data = bytes(data)
+        self.writes.append(data)
+        tgt, sid = data[1], data[4]
+        req = list(data[5:-1])
+        if tgt not in self.answers:
+            self._rx = b""           # silent module: reads time out
+            return
+        if sid == 0x1A:              # readEcuIdentification
+            payload = [0x5A] + req + list(self.answers[tgt])
+        else:
+            payload = [sid + 0x40] + req
+        frame = [KWP2000_FMT_PHYSICAL, KWP2000_TESTER_ADDR, tgt, len(payload)] + payload
+        self._rx = bytes(frame + [sum(frame) & 0xFF])
+
+    def read(self, n: int) -> bytes:
+        out, self._rx = self._rx[:n], self._rx[n:]
+        return out
+
+    def close(self):
+        self.is_open = False
+
+
+class NoBreakConditionSerial(FakeSerial):
+    """A port whose break_condition cannot be set (send_break only)."""
+
+    @FakeSerial.break_condition.setter
+    def break_condition(self, level):
+        raise AttributeError("break_condition unsupported")
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    """Install a fake serial.Serial inside kwp2000, skip sleeps, and reset
+    the scripted answers afterwards.  Returns install(cls, answers)."""
+    created: list[FakeSerial] = []
+
+    def install(cls=FakeSerial, answers=None):
+        FakeSerial.answers = dict(answers if answers is not None else ENGINE_ONLY)
+
+        def factory(*a, **kw):
+            s = cls(*a, **kw)
+            created.append(s)
+            return s
+        monkeypatch.setattr(k2.serial, "Serial", factory)
+        return created
+
+    monkeypatch.setattr(k2.time, "sleep", lambda s: None)
+    yield install
+    FakeSerial.answers = dict(ENGINE_ONLY)
+
+
+def _targets(ser: FakeSerial) -> list[int]:
+    return [w[1] for w in ser.writes]
+
+
+class TestHeaderTarget:
+
+    def test_default_engine(self, fake):
+        ports = fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        ident = kwp.connect()
+        try:
+            assert kwp.target == ADDR_ENGINE
+            assert set(_targets(ports[0])) == {ADDR_ENGINE}
+            assert ident.part_number == "8D0907551M"
+        finally:
+            kwp.disconnect()
+
+    def test_frame_carries_requested_address(self, fake):
+        ports = fake(answers={ADDR_INSTRUMENTS: b"8D0920900"})
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            kwp.connect(ADDR_INSTRUMENTS)
+            assert kwp.target == ADDR_INSTRUMENTS
+            first = ports[0].writes[0]
+            assert first[1] == ADDR_INSTRUMENTS and first[2] == KWP2000_TESTER_ADDR
+            assert set(_targets(ports[0])) == {ADDR_INSTRUMENTS}
+        finally:
+            kwp.disconnect()
+
+    def test_abs_falls_through_to_0x28(self, fake):
+        """MK60 case: 0x03 silent, 0x28 answers (PROVISIONAL mapping)."""
+        ports = fake(answers={0x28: b"1J0907379"})
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            kwp.connect(ADDR_ABS)
+            tg = _targets(ports[0])
+            assert tg[0] == ADDR_ABS              # probed the wake address first
+            assert kwp.target == 0x28
+            assert set(tg[1:]) == {0x28}
+            # one fast init per header target tried
+            assert ports[0].break_log == [True, False, True, False]
+        finally:
+            kwp.disconnect()
+
+    def test_header_targets_override(self, fake):
+        ports = fake(answers={0x28: b"1J0907379"})
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            kwp.connect(ADDR_ABS, header_targets=[0x28])
+            assert _targets(ports[0])[0] == 0x28
+        finally:
+            kwp.disconnect()
+
+    def test_no_answer_raises_and_closes_port(self, fake):
+        ports = fake(answers={})
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        with pytest.raises(KWP2000Error) as ei:
+            kwp.connect(ADDR_ABS)
+        msg = str(ei.value)
+        assert "0x03" in msg and "0x28" in msg
+        assert ports[0].is_open is False
+        assert kwp.connected is False
+
+    def test_mapping_table(self):
+        assert KWP2000_HEADER_TARGETS[ADDR_ABS] == (ADDR_ABS, 0x28)
+        assert ADDR_ENGINE not in KWP2000_HEADER_TARGETS
+
+    def test_build_frame_checksum(self):
+        kwp = KWP2000("COMX")
+        kwp._target = 0x17
+        f = kwp._build_frame(0x21, [0x01])
+        assert f[:4] == bytes([0x80, 0x17, 0xF1, 2])
+        assert f[-1] == sum(f[:-1]) & 0xFF
+
+
+class TestFastInitBreak:
+
+    def test_uses_break_condition(self, fake):
+        ports = fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            kwp.connect()
+            assert ports[0].break_log == [True, False]
+            assert ports[0].sent_breaks == []
+        finally:
+            kwp.disconnect()
+
+    def test_falls_back_to_send_break(self, fake):
+        ports = fake(NoBreakConditionSerial)
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            kwp.connect()
+            assert ports[0].sent_breaks == [KWP2000_FAST_INIT_LOW_MS]
+        finally:
+            kwp.disconnect()
+
+    def test_ross_tech_skips_break(self, fake):
+        ports = fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_ROSS_TECH)
+        try:
+            kwp.connect()
+            assert ports[0].break_log == [] and ports[0].sent_breaks == []
+        finally:
+            kwp.disconnect()
+
+    def test_no_setbreak_call(self):
+        """pyserial 3.x has no setBreak(); the code must not reach for it."""
+        assert ".setBreak(" not in inspect.getsource(k2.KWP2000)

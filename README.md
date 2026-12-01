@@ -181,6 +181,14 @@ python -m kwpbridge --port COM3 --protocol kwp1281 --groups 1 2 3 4 8
 `--detect-attempts N` sets how many times each protocol is tried before
 moving on (default: 2). Use on flaky cables or long wiring.
 
+`--ecu-address 0xNN` picks the module (default `0x01` engine). On KWP2000 the
+address goes into the ISO 14230 header as the target byte, so ABS (`0x03`),
+instruments (`0x17`) and other modules can be addressed. A module that is
+woken at one address but answers under another header target is listed in
+`KWP2000_HEADER_TARGETS` (constants.py) and every listed target is tried in
+turn; the one entry so far, ABS `0x03` then `0x28` for the MK60, is
+PROVISIONAL (reported by kw1281test, not yet confirmed on our hardware).
+
 ---
 
 ## Measuring Block Groups

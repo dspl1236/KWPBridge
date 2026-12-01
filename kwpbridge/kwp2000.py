@@ -20,8 +20,17 @@ Cable notes:
     Just open 10400 baud and begin; cable asserts K-line timing.
   - FTDI / CH340 dumb cables: must bit-bang the fast init via
     serial break signal or set baud=5 + send byte 0x00 trick.
-    We use setBreak(True) for 25ms then setBreak(False) as the
-    cleanest portable approach.
+    We hold a break for 25ms then release it, through pyserial's
+    ``break_condition`` property (``send_break`` as the fallback);
+    the pre-3.0 ``setBreak()`` method no longer exists in pyserial 3.x.
+
+Addressing:
+  - ``connect(address)`` takes the module's K-line address (0x01 engine,
+    0x03 ABS, 0x17 instruments ...) and puts it in the ISO 14230 header
+    as the target byte, so non-engine KWP2000 modules can be addressed.
+  - Some modules answer under a different header target than the address
+    they are woken at; KWP2000_HEADER_TARGETS lists the known cases and
+    connect() tries them in order (first one that starts a session wins).
 
 References:
   - ISO 14230-3 (KWP2000 application layer)
@@ -48,7 +57,7 @@ from .constants import (
     KWP2000_READ_ECU_ID,
     KWP2000_SESSION_DEFAULT,
     KWP2000_POS_OFFSET, KWP2000_NEG_RESPONSE,
-    KWP2000_TESTER_ADDR, KWP2000_ECU_ADDR,
+    KWP2000_TESTER_ADDR, KWP2000_ECU_ADDR, KWP2000_HEADER_TARGETS,
     KWP2000_FMT_PHYSICAL,
     KWP2000_FAST_INIT_LOW_MS, KWP2000_FAST_INIT_HIGH_MS,
     KWP2000_FAST_INIT_WAIT_MS, KWP2000_KEEPALIVE_S,
@@ -93,7 +102,8 @@ class KWP2000:
 
     Usage:
         kwp = KWP2000(port="COM3", cable_type=CABLE_ROSS_TECH)
-        kwp.connect()
+        kwp.connect()                 # engine, header target 0x01
+        kwp.connect(ADDR_ABS)         # ABS: tries 0x03, then 0x28
         block = kwp.read_group(1)
         faults = kwp.read_faults()
         kwp.disconnect()
@@ -112,6 +122,7 @@ class KWP2000:
         self.timeout    = timeout
 
         self._ser:        serial.Serial | None = None
+        self._target:     int   = KWP2000_ECU_ADDR   # ISO 14230 header target
         self._ecu_def                         = None
         self._ecu_id:     ECUIdentification | None = None
         self._connected:  bool  = False
@@ -124,21 +135,53 @@ class KWP2000:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    def connect(self, address: int = ADDR_ENGINE) -> ECUIdentification:
+    def connect(self, address: int = ADDR_ENGINE,
+                header_targets: Optional[list[int]] = None) -> ECUIdentification:
         """
         Initialise K-line, start diagnostic session, identify ECU.
 
+        ``address`` is the module's K-line address (ADDR_ENGINE, ADDR_ABS,
+        ...).  The ISO 14230 header target is normally the same byte; for
+        modules listed in KWP2000_HEADER_TARGETS every listed target is
+        tried in order (fast init + startDiagnosticSession) until one
+        answers.  ``header_targets`` overrides that list.
+
         Returns ECUIdentification with part number and component string.
-        Raises KWP2000Error on failure.
+        Raises KWP2000Error on failure (the port is closed again).
         """
+        if header_targets:
+            candidates = [int(t) for t in header_targets]
+        else:
+            candidates = list(KWP2000_HEADER_TARGETS.get(address, (address,)))
+
         self._ser = serial.Serial(
             port=self.port, baudrate=self.baud,
             bytesize=8, parity='N', stopbits=1,
             timeout=self.timeout,
         )
 
-        self._fast_init()
-        self._start_session()
+        errors = []
+        for tgt in candidates:
+            self._target = tgt
+            log.info(f"KWP2000: address 0x{address:02X}, header target 0x{tgt:02X}")
+            try:
+                self._fast_init()
+                self._start_session()
+                break
+            except KWP2000Error as e:
+                errors.append(f"target 0x{tgt:02X}: {e}")
+                log.debug(f"KWP2000: no session at header target 0x{tgt:02X}: {e}")
+        else:
+            try:
+                self._ser.close()
+            except Exception:
+                pass
+            self._ser = None
+            tried = ", ".join(f"0x{t:02X}" for t in candidates)
+            raise KWP2000Error(
+                f"No KWP2000 session with address 0x{address:02X} "
+                f"(header targets tried: {tried}). " + "; ".join(errors))
+
         ecu_id = self._read_ecu_id()
         self._ecu_id = ecu_id
         self._ecu_def = find_ecu_def(ecu_id.part_number)
@@ -182,6 +225,11 @@ class KWP2000:
     @property
     def ecu_id(self) -> Optional[ECUIdentification]:
         return self._ecu_id
+
+    @property
+    def target(self) -> int:
+        """ISO 14230 header target byte in use (set by connect())."""
+        return self._target
 
     def read_group(self, group: int) -> MeasuringBlock:
         """
@@ -287,6 +335,11 @@ class KWP2000:
         FTDI/CH340 dumb cable: use serial break signal to pull K-line
         low for 25ms, then release for 25ms, then proceed at 10400 baud.
         The break signal is a clean portable way to generate the timing.
+
+        pyserial 3.x exposes the break as the ``break_condition`` property
+        (``setBreak()`` was removed in 3.0 and raises AttributeError on
+        3.5, Windows and Linux alike).  Where the port object cannot hold
+        a break level, ``send_break(duration)`` is used instead.
         """
         if not self._ser:
             raise KWP2000Error("Serial port not open")
@@ -298,19 +351,32 @@ class KWP2000:
             return
 
         # FTDI/CH340 or AUTO: bit-bang fast init via break signal
-        # setBreak(True) pulls TX/K-line low; setBreak(False) releases it
+        # break_condition=True pulls TX/K-line low; False releases it
         log.debug("Fast init: K-line low 25ms")
-        self._ser.setBreak(True)
-        time.sleep(KWP2000_FAST_INIT_LOW_MS)
+        if self._set_break(True):
+            time.sleep(KWP2000_FAST_INIT_LOW_MS)
+            self._set_break(False)
+        else:
+            # send_break holds the line low for `duration`, then releases it
+            log.debug("Fast init: break_condition unavailable, using send_break")
+            self._ser.send_break(KWP2000_FAST_INIT_LOW_MS)
 
         log.debug("Fast init: K-line high 25ms")
-        self._ser.setBreak(False)
         time.sleep(KWP2000_FAST_INIT_HIGH_MS)
 
         # Wait for ECU to respond
         time.sleep(KWP2000_FAST_INIT_WAIT_MS)
         self._ser.reset_input_buffer()
         log.debug("Fast init complete")
+
+    def _set_break(self, level: bool) -> bool:
+        """Set the serial break level; False when this port cannot hold one."""
+        try:
+            self._ser.break_condition = level
+        except (AttributeError, NotImplementedError) as e:
+            log.debug(f"break_condition not supported on this port: {e}")
+            return False
+        return True
 
     def _start_session(self):
         """Send startDiagnosticSession (0x10 0x89) and verify response."""
@@ -355,15 +421,15 @@ class KWP2000:
 
         Format: [fmt][tgt][src][len][sid][data...][checksum]
           fmt = 0x80 (physical addressing, no length in fmt byte)
-          tgt = 0xF1 (tester)
-          src = 0x01 (engine ECU)
+          tgt = ECU header target chosen by connect() (0x01 engine, ...)
+          src = 0xF1 (tester)
           len = number of payload bytes (sid + data)
           checksum = sum of all bytes mod 256
         """
         payload = [service_id] + (data or [])
         # ISO 14230: [fmt][target][source][len][payload...]
-        # Tester→ECU: target=ECU(0x01), source=Tester(0xF1)
-        frame   = [KWP2000_FMT_PHYSICAL, KWP2000_ECU_ADDR,
+        # Tester→ECU: target=ECU header target, source=Tester(0xF1)
+        frame   = [KWP2000_FMT_PHYSICAL, self._target,
                    KWP2000_TESTER_ADDR, len(payload)] + payload
         checksum = sum(frame) & 0xFF
         return bytes(frame + [checksum])
