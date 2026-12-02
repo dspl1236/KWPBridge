@@ -498,12 +498,13 @@ class KWP2000:
         2026-12-02); the TT 8N report used the same request:
           [0:12]  part number, ASCII, space padded   "06AUNI032BT "
           [12:16] software version, ASCII            "0001"
-          [16:20] coding, big-endian                  00 00 1D 56 -> 07510
-          [20:24] workshop code, big-endian           00 00 00 01 -> 00001
-          [24:26] two ASCII digits, meaning unknown   "05"
+          [16]    flag byte                           00 (bench ME7.5) / 03 (stock 8E0909518AK)
+          [17:20] coding, big-endian                  00 1D 56 -> 07510; 00 41 47 -> 16711
+          [20:24] workshop code, big-endian           00 00 00 01 -> 00001; 00 00 13 00 -> 04864
+          [24:26] two bytes, meaning unknown          "05" / 00 D2
           [26:46] component / system name, ASCII     "1.8L R4/870     G09 "
-        Coding and WSC split is PROVISIONAL (one ECU).  Shorter records are
-        taken as a bare part-number string.
+        Coding and WSC split is PROVISIONAL (two ECUs, both plausible VAG
+        codings).  Shorter records are taken as a bare part-number string.
         """
         try:
             response = self._send_request(
@@ -523,9 +524,10 @@ class KWP2000:
         if len(rec) >= 46:
             pn        = txt(rec[0:12])
             extra.append(txt(rec[12:16]))                 # software version
-            coding    = f"{int.from_bytes(rec[16:20], 'big'):05d}"
+            coding    = f"{int.from_bytes(rec[17:20], 'big'):05d}"
             wsc       = f"{int.from_bytes(rec[20:24], 'big'):05d}"
-            extra.append(txt(rec[24:26]))
+            tag = rec[24:26]
+            extra.append(txt(tag) if all(0x20 <= b < 0x7F for b in tag) else tag.hex())
             component = txt(rec[26:46])
             if len(rec) > 46:
                 extra.append(txt(rec[46:]))
