@@ -32,6 +32,7 @@ class FakeSerial:
     answers = dict(ENGINE_ONLY)   # header target -> part number
     sessions = None               # session bytes accepted by 0x10 (None: any)
     key_bytes = (0xEF, 0x8F)      # KW 2031, as seen on an ME7.5 (issue #1)
+    echo = True                   # KKL cable: TX comes back on RX first
 
     def __init__(self, *args, **kwargs):
         self.is_open = True
@@ -62,8 +63,9 @@ class FakeSerial:
         self.writes.append(data)
         tgt, sid = data[1], data[4]
         req = list(data[5:-1])
+        echo = data if self.echo else b""
         if tgt not in self.answers:
-            self._rx = b""           # silent module: reads time out
+            self._rx = echo          # silent module: only the echo comes back
             return
         if sid == KWP2000_START_COMM:
             payload = [0xC1] + list(self.key_bytes)
@@ -75,7 +77,7 @@ class FakeSerial:
         else:
             payload = [sid + 0x40] + req
         frame = [KWP2000_FMT_PHYSICAL, KWP2000_TESTER_ADDR, tgt, len(payload)] + payload
-        self._rx = bytes(frame + [sum(frame) & 0xFF])
+        self._rx = echo + bytes(frame + [sum(frame) & 0xFF])
 
     def read(self, n: int) -> bytes:
         out, self._rx = self._rx[:n], self._rx[n:]
@@ -115,6 +117,7 @@ def fake(monkeypatch):
     FakeSerial.answers = dict(ENGINE_ONLY)
     FakeSerial.sessions = None
     FakeSerial.key_bytes = (0xEF, 0x8F)
+    FakeSerial.echo = True
 
 
 def _targets(ser: FakeSerial) -> list[int]:
@@ -267,6 +270,51 @@ class TestSessionType:
 
     def test_session_table(self):
         assert KWP2000_SESSION_TYPES == (0x89, 0x81, 0x86)
+
+
+class TestEcho:
+    """Bench 2026-12-02, FT232R: every TX frame came straight back on RX and
+    was taken for the ECU's reply (StartCommunication 'answered' with 81)."""
+
+    def test_echo_is_discarded(self, fake):
+        fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            ident = kwp.connect()
+            assert kwp.key_bytes == (0xEF, 0x8F)
+            assert ident.part_number == "8D0907551M"
+        finally:
+            kwp.disconnect()
+
+    def test_silent_target_with_echo_times_out(self, fake):
+        ports = fake(answers={})
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        with pytest.raises(KWP2000Error) as ei:
+            kwp.connect(header_targets=[ADDR_ENGINE])
+        assert "Timeout" in str(ei.value)
+        assert ports[0].is_open is False
+
+    def test_adapter_without_echo(self, fake):
+        FakeSerial.echo = False
+        fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            ident = kwp.connect()
+            assert kwp.key_bytes == (0xEF, 0x8F)
+            assert ident.part_number == "8D0907551M"
+            assert kwp._rx_pending == b""
+        finally:
+            kwp.disconnect()
+
+    def test_read_group_after_echo(self, fake):
+        fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            kwp.connect()
+            resp = kwp._send_request(0x3E)        # testerPresent
+            assert resp == [0x7E]
+        finally:
+            kwp.disconnect()
 
 
 class TestStartCommunication:

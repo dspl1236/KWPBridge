@@ -23,6 +23,10 @@ Cable notes:
     We hold a break for 25ms then release it, through pyserial's
     ``break_condition`` property (``send_break`` as the fallback);
     the pre-3.0 ``setBreak()`` method no longer exists in pyserial 3.x.
+    K-line is one wire, so a KKL cable's RX sees every byte TX sends:
+    each request comes back as an echo before the ECU's reply.  The echo
+    is read and discarded (bench-verified on an FT232R, 2026-12-02);
+    an adapter that does not echo is handled too.
     Right after the 25ms high period the ISO 14230-2 StartCommunication
     request (0x81) goes out; the ECU answers 0xC1 + two key bytes
     (KW 2031 on an ME7.5) and only then does startDiagnosticSession
@@ -134,6 +138,7 @@ class KWP2000:
         self._target:     int   = KWP2000_ECU_ADDR   # ISO 14230 header target
         self._session_type: int = KWP2000_SESSION_DEFAULT  # byte accepted by 0x10
         self._key_bytes: tuple[int, int] | None = None     # from StartCommunication
+        self._rx_pending: bytes = b""                      # bytes read past the echo
         self._ecu_def                         = None
         self._ecu_id:     ECUIdentification | None = None
         self._connected:  bool  = False
@@ -515,10 +520,35 @@ class KWP2000:
 
         frame = self._build_frame(service_id, data)
         self._ser.reset_input_buffer()
+        self._rx_pending = b""
         self._ser.write(frame)
         log.debug(f"TX: {frame.hex(' ')}")
+        self._discard_echo(frame)
 
         return self._recv_response(service_id)
+
+    def _discard_echo(self, frame: bytes):
+        """Swallow the K-line echo of ``frame``.
+
+        A KKL cable's RX line sees its own TX, so the request comes back
+        byte for byte before the ECU answers.  If what comes back is not
+        the echo (adapter without loop-back), the bytes belong to the
+        response and are kept for _recv_response().
+        """
+        got = self._ser.read(len(frame))
+        if got == frame:
+            return
+        if got:
+            log.debug(f"RX (no echo, kept): {got.hex(' ')}")
+        self._rx_pending = got
+
+    def _read(self, n: int) -> bytes:
+        """Read ``n`` bytes, serving bytes kept by _discard_echo() first."""
+        out = self._rx_pending[:n]
+        self._rx_pending = self._rx_pending[n:]
+        if len(out) < n:
+            out += self._ser.read(n - len(out))
+        return out
 
     def _recv_response(self, request_sid: int) -> list[int]:
         """
@@ -527,7 +557,7 @@ class KWP2000:
         Returns the payload (SID + data bytes, no header/checksum).
         """
         # Read header: fmt + tgt + src + len
-        header = self._ser.read(4)
+        header = self._read(4)
         if len(header) < 4:
             raise KWP2000Error(
                 f"Timeout reading response header (got {len(header)} bytes)")
@@ -537,7 +567,7 @@ class KWP2000:
                   f"src=0x{src:02X} len={length}")
 
         # Read payload + checksum
-        body = self._ser.read(length + 1)   # +1 for checksum
+        body = self._read(length + 1)   # +1 for checksum
         if len(body) < length + 1:
             raise KWP2000Error(
                 f"Timeout reading response body (expected {length+1}, got {len(body)})")
