@@ -41,7 +41,7 @@ from .constants  import (
     BLK_ACK, BLK_READ_GROUP, BLK_MEAS_VALUE,
     BLK_READ_DTC, BLK_DTC_RESP, BLK_CLEAR_DTC,
     BLK_BASIC_SET, BLK_BASIC_RESP, BLK_END, BLK_ID, BLK_ETX,
-    KWP1281_W4_DELAY, KWP1281_BIT_TIME,
+    KWP1281_W4_DELAY, KWP1281_BIT_TIME, KWP1281_READ_POLL,
     BLK_READ_RAM, BLK_RAM_RESP,
     CABLE_ROSS_TECH, CABLE_FTDI, CABLE_CH340, CABLE_AUTO,
     ADDR_ENGINE,
@@ -147,7 +147,7 @@ class KWP1281:
         self._ser = serial.Serial(
             port=self.port, baudrate=self.baud,
             bytesize=8, parity=serial.PARITY_NONE,
-            stopbits=1, timeout=self.timeout)
+            stopbits=1, timeout=KWP1281_READ_POLL)
         self._rx_pending = b""
         # Some Ross-Tech cables need the port to be opened then the ECU
         # address sent — the cable firmware handles the 5-baud timing
@@ -173,7 +173,7 @@ class KWP1281:
         self._ser = serial.Serial(
             port=self.port, baudrate=self.baud,
             bytesize=8, parity=serial.PARITY_NONE,
-            stopbits=1, timeout=self.timeout)
+            stopbits=1, timeout=KWP1281_READ_POLL)
         self._rx_pending = b""
         self._echo = None
         self._ser.reset_input_buffer()
@@ -210,7 +210,7 @@ class KWP1281:
         self._ser = serial.Serial(
             port=self.port, baudrate=self.baud,
             bytesize=8, parity=serial.PARITY_NONE,
-            stopbits=1, timeout=self.timeout)
+            stopbits=1, timeout=KWP1281_READ_POLL)
 
     def _finish_init(self):
         """Sync byte 0x55, two key bytes, then the complement of key byte 2
@@ -289,15 +289,17 @@ class KWP1281:
         if self._rx_pending:
             b, self._rx_pending = self._rx_pending[0], self._rx_pending[1:]
             return b
-        old_timeout = self._ser.timeout
-        self._ser.timeout = timeout
-        try:
+        # The port keeps one short timeout (KWP1281_READ_POLL) and this
+        # loops up to ``timeout``: changing Serial.timeout per read
+        # reconfigures the port (termios on Linux) and lost the ECU's first
+        # block on an FT232R.
+        deadline = time.monotonic() + timeout
+        while True:
             b = self._ser.read(1)
             if b:
                 return b[0]
-            raise KWPError(f"Timeout waiting for byte ({timeout:.1f}s)")
-        finally:
-            self._ser.timeout = old_timeout
+            if time.monotonic() >= deadline:
+                raise KWPError(f"Timeout waiting for byte ({timeout:.1f}s)")
 
     def _rx_byte_ack(self) -> int:
         """Read one block byte from the ECU and answer with its complement."""
@@ -368,7 +370,8 @@ class KWP1281:
         for _ in range(10):  # read up to 10 identification blocks
             try:
                 block_type, data = self._receive_block()
-            except KWPError:
+            except KWPError as e:
+                log.warning(f"Identification stopped: {e}")
                 break
 
             if block_type == BLK_ID:

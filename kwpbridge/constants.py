@@ -40,6 +40,7 @@ INTER_BYTE_DELAY  = 0.003   # pause before answering a byte with its complement
 INTER_BLOCK_DELAY = 0.030   # pause after the ECU's block before we start ours
 KWP1281_W4_DELAY  = 0.030   # W4: 25-50 ms between key byte 2 and its complement
 KWP1281_BIT_TIME  = 0.200   # 5 baud
+KWP1281_READ_POLL = 0.050   # fixed Serial.timeout; byte deadlines are loops over it
 BYTE_TIMEOUT      = 1.0     # timeout waiting for a byte
 INIT_TIMEOUT      = 2.0     # timeout during slow init
 

@@ -195,6 +195,12 @@ def ecu(monkeypatch):
         return created
 
     monkeypatch.setattr(proto.time, "sleep", lambda s: None)
+    clock = [0.0]
+
+    def tick():
+        clock[0] += 0.1
+        return clock[0]
+    monkeypatch.setattr(proto.time, "monotonic", tick)
     yield install
     FakeECU.answers_at = {ADDR_ENGINE}
     FakeECU.echo = True
