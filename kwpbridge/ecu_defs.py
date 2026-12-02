@@ -282,10 +282,24 @@ ALL_ECU_DEFS: list[ECUDef] = [ECU_7A_LATE, ECU_7A_EARLY, ECU_AAH]
 
 
 def find_ecu_def(part_number: str) -> ECUDef | None:
-    """Look up an ECU definition by part number."""
+    """Look up an ECU definition by part number.
+
+    Exact match first, then the root part number (any listed number that
+    the ECU's number starts with), then a tuner-renamed number: VAG engine
+    ECUs are always xxx 906 xxx, and a tuned flash may carry something
+    like 06AUNI032BT (bench ME7.5, Unitronic) in place of 06A906032BT.
+    """
+    pn = (part_number or "").strip()
+    if not pn:
+        return None
     for ecu in ALL_ECU_DEFS:
-        if part_number in ecu.part_numbers:
+        if pn in ecu.part_numbers:
             return ecu
+    for ecu in ALL_ECU_DEFS:
+        if any(len(p) >= 9 and pn.startswith(p) for p in ecu.part_numbers):
+            return ecu
+    if len(pn) >= 9 and pn[3:6] != "906":
+        return find_ecu_def(pn[:3] + "906" + pn[6:])
     return None
 
 

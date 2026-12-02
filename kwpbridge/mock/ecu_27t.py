@@ -48,48 +48,48 @@ WARMUP_DURATION = 120.0
 # ── Formula encode helpers ────────────────────────────────────────────────────
 
 def _enc_rpm(rpm):
-    raw = max(0, min(65535, int(round(rpm * 4))))
-    return (0x08, raw >> 8, raw & 0xFF)
+    """formula 1: 0.2*A*B rpm; A=200 as the ME7.5 sends it, B in 40 rpm steps"""
+    return (1, 200, max(0, min(255, int(round(rpm / 40)))))
 
 def _enc_pct(pct):
-    raw = max(0, min(65535, int(round(pct * 100))))
-    return (0x04, raw >> 8, raw & 0xFF)
+    """formula 20: A*(B-128)/128 %; A=100"""
+    return (20, 100, max(0, min(255, int(round(128 + pct * 1.28)))))
 
 def _enc_maf(gs):
-    raw = max(0, min(65535, int(round(gs * 100))))
-    return (0x02, raw >> 8, raw & 0xFF)
+    """formula 25: B*1.421 + A/182 g/s"""
+    return (25, 0, max(0, min(255, int(round(gs / 1.421)))))
 
 def _enc_temp(deg_c):
-    raw = max(0, min(65535, int(round((deg_c + 273.15) * 10))))
-    return (0x12, raw >> 8, raw & 0xFF)
+    """formula 5: A*(B-100)*0.1 °C; A=10 as the ME7.5 sends it"""
+    return (5, 10, max(0, min(255, int(round(deg_c + 100)))))
 
 def _enc_volts(v):
-    raw = max(0, min(65535, int(round(v * 1000))))
-    return (0x07, raw >> 8, raw & 0xFF)
+    """formula 21: 0.001*A*B V; A=70 as the ME7.5 sends it"""
+    return (21, 70, max(0, min(255, int(round(v / 0.07)))))
 
 def _enc_timing(deg):
-    raw = max(0, min(65535, int(round((deg + 100) * 10))))
-    return (0x09, raw >> 8, raw & 0xFF)
+    """formula 9: (B-127)*0.02*A °; A=50 -> 1° per count"""
+    return (9, 50, max(0, min(255, int(round(127 + deg)))))
 
 def _enc_mbar(mbar):
-    raw = max(0, min(65535, int(round(mbar * 100))))
-    return (0x0C, raw >> 8, raw & 0xFF)
+    """formula 18: 0.04*A*B mbar; A=250 -> 10 mbar per count"""
+    return (18, 250, max(0, min(255, int(round(mbar / 10)))))
 
 def _enc_kmh(kmh):
-    raw = max(0, min(65535, int(round(kmh * 100))))
-    return (0x0F, raw >> 8, raw & 0xFF)
+    """formula 7: 0.01*A*B km/h; A=100 -> 1 km/h per count"""
+    return (7, 100, max(0, min(255, int(round(kmh)))))
 
 def _enc_ms(ms):
-    raw = max(0, min(65535, int(round(ms * 1000))))
-    return (0x0D, raw >> 8, raw & 0xFF)
+    """formula 15: 0.01*A*B ms; A=10 -> 0.1 ms per count"""
+    return (15, 10, max(0, min(255, int(round(ms * 10)))))
 
 def _enc_adapt(pct):
-    raw = max(0, min(65535, int(round((pct + 100) * 10))))
-    return (0x09, raw >> 8, raw & 0xFF)
+    """formula 20 (signed percent), like _enc_pct"""
+    return _enc_pct(pct)
 
 def _enc_binary(flags):
-    return (0x03, int(flags) & 0xFF, 0x00)
-
+    """formula 16: bits of B under mask A, as 10 FF xx on the ME7.5"""
+    return (16, 0xFF, int(flags) & 0xFF)
 
 # ── Engine state ──────────────────────────────────────────────────────────────
 

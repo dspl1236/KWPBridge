@@ -51,6 +51,35 @@ class MeasuringBlock:
         return None
 
 
+def sae_from_vag(code: int) -> str | None:
+    """VAG 5-digit engine code -> SAE P-code string.
+
+    16384 + d*1024 + nnn  <->  P d nnn   (nnn as three decimal digits).
+    Checked on the bench ME7.5 where the same faults were read over both
+    protocols: 16497 <-> P0113, 16502 <-> P0118, 17931 <-> P1523; and
+    17645 -> P1237, 18057 -> P1649 as Ross-Tech lists them.
+    """
+    n = code - 16384
+    if n < 0:
+        return None
+    d, nnn = divmod(n, 1024)
+    if d > 3 or nnn > 999:
+        return None
+    return f"P{d}{nnn:03d}"
+
+
+def vag_from_sae(code: int) -> int | None:
+    """SAE P-code as a 16-bit number (0x1523 for P1523) -> VAG 5-digit code."""
+    d, rest = code >> 12, code & 0xFFF
+    try:
+        nnn = int(f"{rest:03X}")
+    except ValueError:
+        return None
+    if d > 3 or nnn > 999:
+        return None
+    return 16384 + d * 1024 + nnn
+
+
 @dataclass
 class FaultCode:
     """A single DTC (Diagnostic Trouble Code) from the ECU."""
@@ -67,6 +96,15 @@ class FaultCode:
         return f"{self.code:05d}"
 
     @property
+    def alt_code_str(self) -> str:
+        """The same fault in the other numbering, or '' when there is none
+        (VAG codes below 16384 are not SAE codes)."""
+        if self.fmt == "sae":
+            v = vag_from_sae(self.code)
+            return f"{v:05d}" if v is not None else ""
+        return sae_from_vag(self.code) or ""
+
+    @property
     def status_str(self) -> str:
         """Human-readable status."""
         statuses = []
@@ -80,6 +118,7 @@ class FaultCode:
         return {
             "code":        self.code,
             "code_str":    self.code_str,
+            "alt_code":    self.alt_code_str,
             "status":      self.status,
             "status_str":  self.status_str,
             "description": self.description,

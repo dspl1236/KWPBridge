@@ -89,7 +89,8 @@ def scan_ecu(port, cable_type, protocol, detect_attempts):
         faults = kwp.read_faults()
         if faults:
             for f in faults:
-                print(f"    {f.code_str}: {f.description} ({f.status_str})")
+                alt = f" / {f.alt_code_str}" if f.alt_code_str else ""
+                print(f"    {f.code_str}{alt}: {f.description} ({f.status_str})")
         else:
             print("    No faults stored.")
     except Exception as e:

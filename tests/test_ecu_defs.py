@@ -41,3 +41,14 @@ if __name__ == "__main__":
     test_fault_descriptions()
     test_both_7a_ecus_same_groups()
     print("All ECU def tests passed")
+
+
+def test_find_ecu_def_tuner_part_number():
+    """Bench ME7.5 flashed by Unitronic identifies as 06AUNI032BT; its ECU
+    definition is the one for 06A906032."""
+    from kwpbridge.ecu_defs import find_ecu_def
+    tuned = find_ecu_def("06AUNI032BT")
+    assert tuned is not None
+    assert tuned is find_ecu_def("06A906032BT")
+    assert find_ecu_def("") is None
+    assert find_ecu_def("ZZZ") is None

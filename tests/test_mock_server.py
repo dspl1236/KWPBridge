@@ -513,3 +513,19 @@ class TestMock27TBiturbo:
         pn = s4_client.state["ecu_id"]["part_number"]
         assert not pn.startswith("06A906032"), \
             f"2.7T mock should use 8D0907551M not {pn}"
+
+
+def test_mock_cells_decode_with_real_formulas():
+    """Mock ECU cells carry real KW1281 formula bytes: decoding them with
+    kwpbridge.formula must land near the mock's own decoded value."""
+    from kwpbridge.mock import ecu_me7
+    from kwpbridge.formula import decode_cell
+    for group in (1, 2, 3, 4):
+        for cell in ecu_me7.get_group(group, t=100.0, warmup_start=0.0):
+            v, unit, _ = decode_cell(cell["formula"], cell["a"], cell["b"])
+            if cell["formula"] == 16:
+                continue                                  # flags, no numeric value
+            tol = max(0.08 * abs(cell["value"]), {"rpm": 20, "°C": 0.6, "V": 0.04,
+                       "%": 0.5, "ms": 0.06, "mbar": 6, "km/h": 0.6, "g/s": 0.8,
+                       "°": 0.6, "": 0.01}.get(unit, 1.0))
+            assert abs(v - cell["value"]) <= tol, (group, cell, v, unit)

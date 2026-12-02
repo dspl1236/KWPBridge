@@ -37,3 +37,17 @@ if __name__ == "__main__":
     test_fault_code_formatting()
     test_bridge_state_serialisation()
     print("All model tests passed")
+
+
+def test_vag_sae_mapping_bench_pairs():
+    """Same faults read over KW1281 (VAG numbers) and KWP2000 (P-codes)
+    on the bench ME7.5, plus two Ross-Tech listed pairs."""
+    from kwpbridge.models import sae_from_vag, vag_from_sae, FaultCode
+    for vag, sae in ((16497, "P0113"), (16502, "P0118"), (17931, "P1523"),
+                     (17645, "P1237"), (18057, "P1649"), (16585, "P0201")):
+        assert sae_from_vag(vag) == sae
+        assert vag_from_sae(int(sae[1:], 16)) == vag
+    assert sae_from_vag(513) is None                 # body/instrument code
+    assert FaultCode(code=17645, status=0xA3).alt_code_str == "P1237"
+    assert FaultCode(code=0x0201, status=0x34, fmt="sae").alt_code_str == "16585"
+    assert FaultCode(code=0x0201, status=0x34, fmt="sae").as_dict()["alt_code"] == "16585"
