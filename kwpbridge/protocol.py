@@ -2,14 +2,22 @@
 KWP1281 protocol implementation.
 
 Handles the serial communication layer:
-  - Connection / slow init (5-baud address byte)
-  - Block send / receive with checksums
+  - Connection / slow init (5-baud address byte, 7 data bits + odd parity)
+  - Block send / receive: every byte except the trailing 0x03 is answered
+    by the receiver with its bitwise complement; there is no checksum
   - High-level commands: read group, read faults, clear faults, basic setting
 
 Cable notes:
   - FTDI-based KKL cables (recommended): require software 5-baud init.
-    We use a timing trick: set baud=5, write address byte, restore baud.
-  - CH340-based KKL cables: same approach, may fall back to break method.
+    The address byte is bit-banged with the serial break (200 ms per bit);
+    an FTDI cannot run at 5 baud and reopening the port after the init
+    would throw away the ECU's sync byte.  Bench-verified on an FT232R
+    against a Bosch ME7.5 (KW 1281) on 2026-12-02.
+  - CH340-based KKL cables: same approach; if the driver cannot hold a
+    break, the baud=5 write is tried instead (untested).
+  - K-line is one wire: everything we send comes back on RX as an echo
+    before the ECU's reply.  The echo is detected and discarded per byte,
+    so adapters without loop-back work too.
   - Legacy Ross-Tech KKL-USB (discontinued): cable firmware handles 5-baud
     init. Open COM port at 10400 baud and send address byte directly.
   - Ross-Tech HEX-V2 (current): NOT compatible — no COM port, proprietary USB.
@@ -32,7 +40,8 @@ from .constants  import (
     BYTE_TIMEOUT, INIT_TIMEOUT,
     BLK_ACK, BLK_READ_GROUP, BLK_MEAS_VALUE,
     BLK_READ_DTC, BLK_DTC_RESP, BLK_CLEAR_DTC,
-    BLK_BASIC_SET, BLK_BASIC_RESP, BLK_END, BLK_ID,
+    BLK_BASIC_SET, BLK_BASIC_RESP, BLK_END, BLK_ID, BLK_ETX,
+    KWP1281_W4_DELAY, KWP1281_BIT_TIME,
     BLK_READ_RAM, BLK_RAM_RESP,
     CABLE_ROSS_TECH, CABLE_FTDI, CABLE_CH340, CABLE_AUTO,
     ADDR_ENGINE,
@@ -73,6 +82,9 @@ class KWP1281:
         self.timeout    = timeout
         self._ser:      serial.Serial | None = None
         self._counter:  int  = 0   # block counter, increments each block
+        self._rx_pending: bytes = b""   # byte read while looking for an echo
+        self._echo: bool | None = None  # does TX come back on RX? decided at init
+        self._key_bytes: tuple[int, int] | None = None
         self._ecu_def            = None
         self._ecu_id:   ECUIdentification | None = None
         self._connected: bool    = False
@@ -130,114 +142,102 @@ class KWP1281:
 
         NOTE: Current Ross-Tech HEX-V2 cables do NOT create COM ports and
         are NOT compatible with this code path. Use a generic FTDI KKL cable.
+        Not bench-tested; the dumb-cable path is.
         """
         self._ser = serial.Serial(
             port=self.port, baudrate=self.baud,
             bytesize=8, parity=serial.PARITY_NONE,
             stopbits=1, timeout=self.timeout)
-
+        self._rx_pending = b""
         # Some Ross-Tech cables need the port to be opened then the ECU
         # address sent — the cable firmware handles the 5-baud timing
         time.sleep(0.300)
         self._ser.reset_input_buffer()
-
-        # Send ECU address byte (the cable converts this to 5-baud on K-line)
+        self._echo = None
         self._ser.write(bytes([address]))
         self._ser.flush()
-
-        # Wait for sync byte 0x55
-        sync = self._read_byte_timeout(INIT_TIMEOUT)
-        if sync != 0x55:
-            raise KWPError(f"Expected sync 0x55, got 0x{sync:02X}")
-
-        # Read two keyword bytes (should be 0x01 0x8A for KWP1281)
-        kw1 = self._read_byte_timeout(INIT_TIMEOUT)
-        kw2 = self._read_byte_timeout(INIT_TIMEOUT)
-        log.debug(f"Keywords: 0x{kw1:02X} 0x{kw2:02X}")
-
-        # Send complement of kw2
-        time.sleep(INTER_BYTE_DELAY)
-        self._ser.write(bytes([~kw2 & 0xFF]))
-        self._ser.flush()
-
-        self._counter = 0
+        self._finish_init()
 
     def _connect_dumb_cable(self, address: int, cable_type: str):
         """
         5-baud software init for dumb KKL cables (FTDI / CH340).
 
-        Bit-bangs the address byte at 5 baud by toggling baud rate:
-        1 bit = 200ms. Works reliably on FTDI; CH340 may vary.
+        The port is opened once at the working baud rate and stays open:
+        the ECU's sync byte arrives 60-300 ms after the stop bit, and
+        reopening the port would discard it.  The address byte is bit-
+        banged through the break condition (7 data bits, odd parity, 200 ms
+        per bit).  If the driver cannot hold a break, a write at 5 baud is
+        tried instead (an FTDI cannot do that; some CH340 drivers can).
         """
         log.info("Performing 5-baud software init (dumb cable)")
-
-        # Open at 10400 first to configure the port
         self._ser = serial.Serial(
-            port=self.port, baudrate=10400,
+            port=self.port, baudrate=self.baud,
             bytesize=8, parity=serial.PARITY_NONE,
             stopbits=1, timeout=self.timeout)
-        self._ser.close()
-
-        # Re-open at 5 baud for the address byte
-        # Not all USB-serial adapters support 5 baud — FTDI does via custom divisor
+        self._rx_pending = b""
+        self._echo = None
+        self._ser.reset_input_buffer()
         try:
-            self._ser = serial.Serial(
-                port=self.port, baudrate=5,
-                bytesize=8, parity=serial.PARITY_NONE,
-                stopbits=1, timeout=INIT_TIMEOUT)
-            self._ser.write(bytes([address]))
-            self._ser.flush()
-            # Wait for the full 10 bits at 5 baud = 2 seconds
-            time.sleep(2.2)
-        except Exception:
-            # If 5 baud isn't supported, fall back to bit-bang via break
-            log.warning("5-baud not supported on this adapter — trying break method")
-            self._ser.close()
-            self._ser = serial.Serial(
-                port=self.port, baudrate=10400,
-                bytesize=8, parity=serial.PARITY_NONE,
-                stopbits=1, timeout=self.timeout)
             self._slow_init_break(address)
+        except (AttributeError, NotImplementedError, OSError) as e:
+            log.warning(f"break condition unavailable ({e}) — trying baud=5 write")
+            self._slow_init_baud5(address)
+        self._ser.reset_input_buffer()
+        self._finish_init()
 
-        # Switch to 10400 baud for normal comms
+    def _slow_init_break(self, address: int):
+        """Bit-bang the 5-baud address byte: start, 7 data bits LSB first,
+        odd parity, stop.  break=True pulls the K-line low."""
+        bits = [(address >> i) & 1 for i in range(7)]
+        parity = 1 - (sum(bits) & 1)          # odd parity
+        for level in [0] + bits + [parity] + [1]:
+            self._ser.break_condition = (level == 0)
+            time.sleep(KWP1281_BIT_TIME)
+        self._ser.break_condition = False
+
+    def _slow_init_baud5(self, address: int):
+        """Fallback: write the address at 5 baud, 7 data bits, odd parity.
+        Reopens the port, so the sync byte can be lost on slow drivers."""
+        self._ser.close()
+        self._ser = serial.Serial(
+            port=self.port, baudrate=5,
+            bytesize=7, parity=serial.PARITY_ODD,
+            stopbits=1, timeout=INIT_TIMEOUT)
+        self._ser.write(bytes([address]))
+        self._ser.flush()
+        time.sleep(10 * KWP1281_BIT_TIME + 0.05)
         self._ser.close()
         self._ser = serial.Serial(
             port=self.port, baudrate=self.baud,
             bytesize=8, parity=serial.PARITY_NONE,
             stopbits=1, timeout=self.timeout)
 
-        # Same sync/keyword handshake as Ross-Tech
+    def _finish_init(self):
+        """Sync byte 0x55, two key bytes, then the complement of key byte 2
+        after W4 (25-50 ms).  Leaves the ECU about to send its first block."""
         sync = self._read_byte_timeout(INIT_TIMEOUT)
         if sync != 0x55:
             raise KWPError(f"Expected sync 0x55, got 0x{sync:02X} "
-                           f"(dumb cable 5-baud init may have failed)")
+                           f"(5-baud init may have failed)")
         kw1 = self._read_byte_timeout(INIT_TIMEOUT)
         kw2 = self._read_byte_timeout(INIT_TIMEOUT)
-        log.debug(f"Keywords: 0x{kw1:02X} 0x{kw2:02X}")
-        time.sleep(INTER_BYTE_DELAY)
-        self._ser.write(bytes([~kw2 & 0xFF]))
-        self._ser.flush()
+        self._key_bytes = (kw1, kw2)
+        log.debug(f"Keywords: 0x{kw1:02X} 0x{kw2:02X} (KW {self.keyword})")
+        time.sleep(KWP1281_W4_DELAY)
+        self._write_byte(~kw2 & 0xFF)
         self._counter = 0
 
-    def _slow_init_break(self, address: int):
-        """
-        Alternative 5-baud init using serial break condition.
-        Works on some CH340 adapters where baud=5 fails.
-        """
-        BIT_TIME = 0.200  # 200ms per bit at 5 baud
-        # Start bit (low = break)
-        self._ser.break_condition = True
-        time.sleep(BIT_TIME)
-        # Data bits LSB first
-        for bit in range(8):
-            if address & (1 << bit):
-                self._ser.break_condition = False  # high = mark
-            else:
-                self._ser.break_condition = True   # low = space
-            time.sleep(BIT_TIME)
-        # Stop bit (high)
-        self._ser.break_condition = False
-        time.sleep(BIT_TIME)
+    @property
+    def key_bytes(self) -> tuple[int, int] | None:
+        """(KB1, KB2) from the slow init; (0x01, 0x8A) for KW 1281."""
+        return self._key_bytes
+
+    @property
+    def keyword(self) -> int | None:
+        if self._key_bytes is None:
+            return None
+        kb1, kb2 = self._key_bytes
+        return ((kb2 & 0x7F) << 7) | (kb1 & 0x7F)
 
     def disconnect(self):
         """Send end-of-communication block and close serial port."""
@@ -256,82 +256,39 @@ class KWP1281:
             self._ser.close()
         self._ser = None
         self._counter = 0
+        self._rx_pending = b""
+        self._echo = None
 
-    # ── Block I/O ─────────────────────────────────────────────────────────────
+    # ── Low-level byte I/O ───────────────────────────────────────────────────
 
-    def _send_block(self, block_type: int, data: list[int]):
+    def _write_byte(self, value: int):
+        """Write one byte and swallow its K-line echo.
+
+        A KKL cable's RX sees its own TX, so the byte comes straight back.
+        Whether this adapter echoes is decided on the first byte written
+        after the sync (the key byte complement, which no ECU block starts
+        with) and then trusted, so a reply that happens to begin with the
+        byte we just sent is not mistaken for an echo.
         """
-        Send a KWP1281 block.
-
-        Block format:
-          [length] [counter] [type] [data...] [checksum]
-
-        Length = number of bytes including length and checksum.
-        Checksum = XOR of all bytes except checksum itself.
-        """
-        self._counter = (self._counter + 1) & 0xFF
-        # length = len(data) + 4  — kept as comment for protocol reference
-        # Actually: length byte counts itself + counter + type + data
-        # So length = 3 + len(data)
-        # Then checksum byte added after
-        block = [3 + len(data), self._counter, block_type] + data
-        checksum = 0
-        for b in block:
-            checksum ^= b
-
-        for i, byte in enumerate(block):
-            self._ser.write(bytes([byte]))
-            self._ser.flush()
-            if i < len(block) - 1:  # no echo wait on last byte before checksum
-                # For Ross-Tech cable, ECU echoes each byte — read and discard
-                # For dumb cables, no echo — skip
-                pass
-            time.sleep(INTER_BYTE_DELAY)
-
-        # Send checksum
-        self._ser.write(bytes([checksum]))
-        self._ser.flush()
-        time.sleep(INTER_BLOCK_DELAY)
-
-    def _receive_block(self) -> tuple[int, list[int]]:
-        """
-        Receive a KWP1281 block from the ECU.
-
-        Returns (block_type, data_bytes).
-        Raises KWPError on timeout or checksum failure.
-        """
-        length = self._read_byte_timeout(self.timeout)
-        counter = self._read_byte_timeout(self.timeout)
-        block_type = self._read_byte_timeout(self.timeout)
-
-        # data_length = length - 3 (length byte, counter, type)
-        data_length = length - 3
-        data = []
-        for _ in range(data_length):
-            data.append(self._read_byte_timeout(self.timeout))
-
-        checksum = self._read_byte_timeout(self.timeout)
-
-        # Verify checksum
-        expected = 0
-        for b in [length, counter, block_type] + data:
-            expected ^= b
-        if checksum != expected:
-            raise KWPError(f"Checksum error: got 0x{checksum:02X}, "
-                           f"expected 0x{expected:02X}")
-
-        # Send ACK (complement of last byte received before checksum)
-        # KWP1281: send ~checksum to acknowledge
-        time.sleep(INTER_BYTE_DELAY)
-        self._ser.write(bytes([~checksum & 0xFF]))
-        self._ser.flush()
-
-        log.debug(f"RECV type=0x{block_type:02X} data={[f'{b:02X}' for b in data]}")
-        return block_type, data
+        self._ser.write(bytes([value]))
+        if self._echo is False:
+            return
+        got = self._ser.read(1)
+        if got == bytes([value]):
+            if self._echo is None:
+                self._echo = True
+                log.debug("K-line echo present")
+            return
+        if self._echo is None:
+            self._echo = False
+            log.debug("no K-line echo on this adapter")
+        self._rx_pending += got
 
     def _read_byte_timeout(self, timeout: float) -> int:
         """Read a single byte, raise KWPError on timeout."""
-        # Temporarily set serial timeout to match our deadline for responsive reads
+        if self._rx_pending:
+            b, self._rx_pending = self._rx_pending[0], self._rx_pending[1:]
+            return b
         old_timeout = self._ser.timeout
         self._ser.timeout = timeout
         try:
@@ -341,6 +298,65 @@ class KWP1281:
             raise KWPError(f"Timeout waiting for byte ({timeout:.1f}s)")
         finally:
             self._ser.timeout = old_timeout
+
+    def _rx_byte_ack(self) -> int:
+        """Read one block byte from the ECU and answer with its complement."""
+        v = self._read_byte_timeout(self.timeout)
+        time.sleep(INTER_BYTE_DELAY)
+        self._write_byte(~v & 0xFF)
+        return v
+
+    def _tx_byte_ack(self, value: int):
+        """Send one block byte and wait for the ECU's complement."""
+        self._write_byte(value)
+        c = self._read_byte_timeout(self.timeout)
+        if c != (~value & 0xFF):
+            raise KWPError(f"Bad complement for 0x{value:02X}: got 0x{c:02X}")
+        time.sleep(INTER_BYTE_DELAY)
+
+    # ── Block I/O ─────────────────────────────────────────────────────────────
+
+    def _send_block(self, block_type: int, data: list[int]):
+        """
+        Send a KWP1281 block.
+
+        Block format:
+          [length] [counter] [title] [data...] [0x03]
+
+        Length counts every byte except the trailing 0x03.  The ECU answers
+        each byte with its complement; the 0x03 is not acknowledged.  The
+        counter continues from the last block received.
+        """
+        self._counter = (self._counter + 1) & 0xFF
+        block = [3 + len(data), self._counter, block_type] + list(data)
+        time.sleep(INTER_BLOCK_DELAY)
+        for byte in block:
+            self._tx_byte_ack(byte)
+        self._write_byte(BLK_ETX)
+        log.debug(f"SEND ctr={self._counter:02X} type=0x{block_type:02X} "
+                  f"data={[f'{b:02X}' for b in data]}")
+
+    def _receive_block(self) -> tuple[int, list[int]]:
+        """
+        Receive a KWP1281 block from the ECU, complementing every byte
+        except the trailing 0x03.
+
+        Returns (block_type, data_bytes).
+        Raises KWPError on timeout or a malformed block.
+        """
+        length     = self._rx_byte_ack()
+        if length < 3:
+            raise KWPError(f"Bad block length {length}")
+        counter    = self._rx_byte_ack()
+        block_type = self._rx_byte_ack()
+        data = [self._rx_byte_ack() for _ in range(length - 3)]
+        etx = self._read_byte_timeout(self.timeout)
+        if etx != BLK_ETX:
+            raise KWPError(f"Block end: expected 0x03, got 0x{etx:02X}")
+        self._counter = counter
+        log.debug(f"RECV ctr={counter:02X} type=0x{block_type:02X} "
+                  f"data={[f'{b:02X}' for b in data]}")
+        return block_type, data
 
     # ── Identification ────────────────────────────────────────────────────────
 
@@ -356,12 +372,14 @@ class KWP1281:
                 break
 
             if block_type == BLK_ID:
-                # Identification string block — data is ASCII
-                s = bytes(data).decode('ascii', errors='replace').strip()
+                # Identification string block — ASCII, may carry stray
+                # high-bit bytes (seen on a bench ME7.5); keep them readable
+                s = bytes(data).decode('latin-1').strip()
                 strings.append(s)
                 log.debug(f"ID string: {s!r}")
+                self._send_block(BLK_ACK, [])     # ECU sends the next one
             elif block_type == BLK_ACK:
-                break  # end of identification
+                break  # end of identification, ECU waits for a command
             else:
                 break
 
@@ -517,6 +535,7 @@ class KWP1281:
                     desc = get_fault_description(self._ecu_def, code)
                     faults.append(FaultCode(code=code, status=status,
                                             description=desc))
+                self._send_block(BLK_ACK, [])  # ECU then sends the next FC or ACK
 
             return faults
 

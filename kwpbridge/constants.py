@@ -28,6 +28,7 @@ BLK_CLEAR_DTC    = 0x05   # clear fault codes
 BLK_BASIC_SET    = 0x28   # basic setting
 BLK_BASIC_RESP   = 0xF4   # basic setting response
 BLK_END          = 0x06   # end communication
+BLK_ETX          = 0x03   # block terminator (not acknowledged, no checksum in KWP1281)
 BLK_ID           = 0xF6   # identification string
 BLK_READ_RAM     = 0x01   # read RAM: data [count, page, addr]
 BLK_RAM_RESP     = 0xFE   # RAM contents response
@@ -35,8 +36,10 @@ BLK_READ_GROUP_OLD = 0x12 # early-dialect group read (Bosch M2.3 3B/RR, 1989-91)
 BLK_BASIC_SET_OLD  = 0x11 # early-dialect basic setting
 
 # Timing constants (seconds)
-INTER_BYTE_DELAY  = 0.001   # 1ms between bytes within a block
-INTER_BLOCK_DELAY = 0.010   # 10ms between blocks
+INTER_BYTE_DELAY  = 0.003   # pause before answering a byte with its complement
+INTER_BLOCK_DELAY = 0.030   # pause after the ECU's block before we start ours
+KWP1281_W4_DELAY  = 0.030   # W4: 25-50 ms between key byte 2 and its complement
+KWP1281_BIT_TIME  = 0.200   # 5 baud
 BYTE_TIMEOUT      = 1.0     # timeout waiting for a byte
 INIT_TIMEOUT      = 2.0     # timeout during slow init
 
