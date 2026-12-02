@@ -30,7 +30,13 @@ Cable notes:
     Right after the 25ms high period the ISO 14230-2 StartCommunication
     request (0x81) goes out; the ECU answers 0xC1 + two key bytes
     (KW 2031 on an ME7.5) and only then does startDiagnosticSession
-    follow.  Confirmed order on an Audi TT 8N (issue #1 / PR #3).
+    follow.  Confirmed order on an Audi TT 8N (issue #1 / PR #3) and on
+    the bench ME7.5 (2026-12-02).
+
+Frame format:
+  - Requests use the short ISO 14230 header, [0x80|len][tgt][0xF1]: the
+    bench ME7.5 rejects the separate-length-byte form with 7F 81 11.
+    Responses in either form are parsed.
 
 Addressing:
   - ``connect(address)`` takes the module's K-line address (0x01 engine,
@@ -71,7 +77,8 @@ from .constants import (
     KWP2000_SESSION_DEFAULT, KWP2000_SESSION_TYPES,
     KWP2000_POS_OFFSET, KWP2000_NEG_RESPONSE,
     KWP2000_TESTER_ADDR, KWP2000_ECU_ADDR, KWP2000_HEADER_TARGETS,
-    KWP2000_FMT_PHYSICAL,
+    KWP2000_FMT_PHYSICAL, KWP2000_FMT_LEN_MASK,
+    KWP2000_FAST_INIT_IDLE_S,
     KWP2000_FAST_INIT_LOW_MS, KWP2000_FAST_INIT_HIGH_MS,
     KWP2000_KEEPALIVE_S,
     KWP2000_ID_ECU_PARTNUM,
@@ -388,6 +395,7 @@ class KWP2000:
 
         # FTDI/CH340 or AUTO: bit-bang fast init via break signal
         # break_condition=True pulls TX/K-line low; False releases it
+        time.sleep(KWP2000_FAST_INIT_IDLE_S)          # W5: bus idle first
         log.debug("Fast init: K-line low 25ms")
         if self._set_break(True):
             time.sleep(KWP2000_FAST_INIT_LOW_MS)
@@ -490,22 +498,23 @@ class KWP2000:
 
     def _build_frame(self, service_id: int, data: list[int] = None) -> bytes:
         """
-        Build a KWP2000 ISO 14230 request frame.
+        Build a KWP2000 ISO 14230 request frame (short header).
 
-        Format: [fmt][tgt][src][len][sid][data...][checksum]
-          fmt = 0x80 (physical addressing, no length in fmt byte)
+        Format: [0x80|len][tgt][src][sid][data...][checksum]
+          len = number of payload bytes (sid + data), 1..63
           tgt = ECU header target chosen by connect() (0x01 engine, ...)
           src = 0xF1 (tester)
-          len = number of payload bytes (sid + data)
           checksum = sum of all bytes mod 256
+        The form with a separate length byte is not used: the bench ME7.5
+        answers it with 7F 81 11.
         """
         payload = [service_id] + (data or [])
-        # ISO 14230: [fmt][target][source][len][payload...]
-        # Tester→ECU: target=ECU header target, source=Tester(0xF1)
-        frame   = [KWP2000_FMT_PHYSICAL, self._target,
-                   KWP2000_TESTER_ADDR, len(payload)] + payload
-        checksum = sum(frame) & 0xFF
-        return bytes(frame + [checksum])
+        if not 1 <= len(payload) <= KWP2000_FMT_LEN_MASK:
+            raise KWP2000Error(f"Payload length {len(payload)} out of range")
+        frame = [KWP2000_FMT_PHYSICAL | len(payload), self._target,
+                 KWP2000_TESTER_ADDR] + payload
+        frame.append(sum(frame) & 0xFF)
+        return bytes(frame)
 
     def _send_request(self, service_id: int,
                       data: list[int] = None) -> list[int]:
@@ -556,13 +565,20 @@ class KWP2000:
 
         Returns the payload (SID + data bytes, no header/checksum).
         """
-        # Read header: fmt + tgt + src + len
-        header = self._read(4)
-        if len(header) < 4:
+        # Header: fmt + tgt + src, then a length byte only when the format
+        # byte carries no length (low 6 bits zero).
+        header = self._read(3)
+        if len(header) < 3:
             raise KWP2000Error(
                 f"Timeout reading response header (got {len(header)} bytes)")
-
-        fmt, tgt, src, length = header
+        fmt, tgt, src = header
+        length = fmt & KWP2000_FMT_LEN_MASK
+        if length == 0:
+            lb = self._read(1)
+            if not lb:
+                raise KWP2000Error("Timeout reading response length byte")
+            length = lb[0]
+            header += lb
         log.debug(f"RX header: fmt=0x{fmt:02X} tgt=0x{tgt:02X} "
                   f"src=0x{src:02X} len={length}")
 

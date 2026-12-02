@@ -187,14 +187,17 @@ instruments (`0x17`) and other modules can be addressed. A module that is
 woken at one address but answers under another header target is listed in
 `KWP2000_HEADER_TARGETS` (constants.py) and every listed target is tried in
 turn. On a dumb (FTDI/CH340) cable each try is the full ISO 14230-2 fast
-init: K-line low 25 ms, high 25 ms, `StartCommunication` (`0x81`, answered
-by `0xC1` + key bytes, KW 2031 on an ME7.5), then `startDiagnosticSession`,
+init: bus idle 300 ms, K-line low 25 ms, high 25 ms, `StartCommunication`
+(`81 tgt F1 81 cks`, answered by `0xC1` + key bytes, KW 2031 on an ME7.5),
+then `startDiagnosticSession`,
 which offers `0x89`, then `0x81`, then `0x86` until the ECU accepts one (a
 silent target is not retried). Ross-Tech cables do the init in firmware.
+Requests use the short ISO 14230 header with the length in the format byte;
+the bench ME7.5 rejects the separate-length-byte form with `7F 81 11`.
 
 | Module | Address | Header targets tried | Session | Status |
 |--------|---------|----------------------|---------|--------|
-| Engine | `0x01` | `0x01`, then `0x10` | `0x89` (ME7), `0x81`/`0x86` (ME7.5 8N0906018CB) | `0x10` reported on one car: Audi TT 8N 2003 BAM, fast init KW 2031 (issue #1). On that ECU `0x21` → NRC 0x12 and `0x18` → NRC 0x10, so measuring blocks and DTCs stay on KW1281 |
+| Engine | `0x01` | `0x01`, then `0x10` | `0x89` (ME7), `0x81`/`0x86` (ME7.5 8N0906018CB) | `0x10` confirmed on two ME7.5: Audi TT 8N 2003 BAM (issue #1) and the bench `…032BT` (2026-12-02), both KW 2031, both silent at `0x01` and `0x11`. The TT's ECU answered `0x21` with NRC 0x12 and `0x18` with NRC 0x10, so its measuring blocks and DTCs stay on KW1281 |
 | ABS | `0x03` | `0x03`, then `0x28` | `0x89` | Confirmed on a MK60 `8N0907379H` (same car: 245 s, 928 samples per group, zero errors); matches kw1281test |
 | other | as given | the address itself | `0x89` first | not yet reported |
 
