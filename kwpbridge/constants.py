@@ -56,6 +56,7 @@ CABLE_AUTO       = "auto"        # detect from USB VID/PID
 # ── KWP2000 / ISO 14230 service identifiers ──────────────────────────────────
 
 # Service request IDs
+KWP2000_START_COMM          = 0x81   # startCommunication (ISO 14230-2; first request after fast init)
 KWP2000_START_SESSION       = 0x10   # startDiagnosticSession
 KWP2000_STOP_SESSION        = 0x20   # stopDiagnosticSession
 KWP2000_ECU_RESET           = 0x11   # ecuReset
@@ -69,7 +70,17 @@ KWP2000_READ_DATA_PID       = 0x22   # readDataByCommonIdentifier
 
 # Session types (used with 0x10)
 KWP2000_SESSION_DEFAULT     = 0x89   # ecuDefault — ME7 uses this, not 0x01
+KWP2000_SESSION_STANDARD    = 0x81   # standardDiagnostic
 KWP2000_SESSION_EXTENDED    = 0x86   # extendedDiagnostic
+
+# Session bytes connect() offers to 0x10, in order.  The first one the ECU
+# accepts is kept (and reused for keep-alive session restarts).  A silent
+# header target is given up after the first byte; only a negative response
+# moves on to the next byte.  Field reports (issue #1, Audi TT 8N 2003):
+# MK60 ABS accepts 0x89; ME7.5 8N0906018CB accepts 0x81 and 0x86.
+KWP2000_SESSION_TYPES       = (KWP2000_SESSION_DEFAULT,
+                               KWP2000_SESSION_STANDARD,
+                               KWP2000_SESSION_EXTENDED)
 
 # Positive response offset (response SID = request SID + 0x40)
 KWP2000_POS_OFFSET          = 0x40
@@ -81,13 +92,23 @@ KWP2000_NEG_RESPONSE        = 0x7F
 KWP2000_TESTER_ADDR         = 0xF1
 KWP2000_ECU_ADDR            = 0x01   # engine ECU (same as KWP1281); default header target
 
-# ISO 14230 header target(s) to try for a given module address.  Modules not
-# listed answer under their own address.  Known exception: a Bosch/ATE MK60
-# ABS is woken at 0x03 but the frames that get an answer carry header
-# target 0x28 (kw1281test, Kwp2000Addressing.cs).  PROVISIONAL: reported
-# there, not confirmed on this project's own hardware.  connect() tries the
-# tuple in order and keeps the first target that starts a session.
-KWP2000_HEADER_TARGETS      = {ADDR_ABS: (ADDR_ABS, 0x28)}
+# ISO 14230 header target(s) to try for a given module address, in order.
+# connect() runs fast init + startDiagnosticSession for each and keeps the
+# first target that answers.  Modules not listed answer under their own
+# address.
+#   ABS 0x03 -> 0x28   CONFIRMED on a Bosch/ATE MK60 8N0907379H (Audi TT 8N
+#                      2003, issue #1 follow-up by lkusinski); also what
+#                      kw1281test's Kwp2000Addressing.cs reports.
+#   Engine 0x01 -> 0x10  REPORTED on one car only: ME7.5 8N0906018CB answers
+#                      KWP2000 fast init at header 0x10, not 0x01 (same
+#                      report).  0x01 is still tried first, so the default
+#                      path is unchanged.  Note that this ECU rejected 0x21
+#                      (NRC 0x12) and 0x18 (NRC 0x10): its measuring blocks
+#                      and DTCs are KW1281 only.
+KWP2000_HEADER_TARGETS      = {
+    ADDR_ENGINE: (ADDR_ENGINE, 0x10),
+    ADDR_ABS:    (ADDR_ABS, 0x28),
+}
 
 # Header format byte — ISO 14230
 # 0x80 = physical addressing, no length in header
@@ -96,9 +117,9 @@ KWP2000_FMT_PHYSICAL        = 0x80
 KWP2000_FMT_PHYSICAL_LEN    = 0xC0
 
 # Fast init timing (seconds)
-KWP2000_FAST_INIT_LOW_MS    = 0.025   # 25ms K-line low
-KWP2000_FAST_INIT_HIGH_MS   = 0.025   # 25ms K-line high
-KWP2000_FAST_INIT_WAIT_MS   = 0.300   # 300ms wait after init before first request
+KWP2000_FAST_INIT_LOW_MS    = 0.025   # 25ms K-line low  (Tini_L)
+KWP2000_FAST_INIT_HIGH_MS   = 0.025   # 25ms K-line high (Twup = 50ms total), then
+                                      # StartCommunication follows at once
 
 # Keep-alive interval
 KWP2000_KEEPALIVE_S         = 1.5    # send testerPresent every 1.5s
