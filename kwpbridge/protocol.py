@@ -223,6 +223,14 @@ class KWP1281:
         kw2 = self._read_byte_timeout(INIT_TIMEOUT)
         self._key_bytes = (kw1, kw2)
         log.debug(f"Keywords: 0x{kw1:02X} 0x{kw2:02X} (KW {self.keyword})")
+        if (kw1 & 0x7F, kw2 & 0x7F) != (0x01, 0x0A):
+            # Bench 2026-12-02: a stock ME7.5 8E0909518AK answers the 5-baud
+            # init at 0x01 with EF 8F (KW 2031 = KWP2000).  Its blocks never
+            # come, so this handler must fail here and let detection move
+            # on to KWP2000 rather than report a connection with no ident.
+            raise KWPError(
+                f"5-baud init answered KW {self.keyword} (key bytes {kw1:02X} {kw2:02X}): this "
+                "ECU speaks KWP2000, not KW1281 — use --protocol kwp2000 (auto mode tries it next)")
         time.sleep(KWP1281_W4_DELAY)
         self._write_byte(~kw2 & 0xFF)
         self._counter = 0

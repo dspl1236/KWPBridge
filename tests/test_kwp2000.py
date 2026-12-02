@@ -376,6 +376,16 @@ class TestIdentAndFaults:
         assert ident.coding == "07510" and ident.wsc == "00001"
         assert ident.extra == ["0001", "05"]
 
+    def test_stock_8e0909518ak_record(self):
+        rec = bytes.fromhex(
+            "38 45 30 39 30 39 35 31 38 41 4b 20 30 30 30 36 03 00 41 47 00 00 13 00"
+            "00 d2 31 2e 38 4c 20 52 34 2f 35 56 54 20 20 20 20 20 47 30 31 20")
+        ident = KWP2000("COMX")._parse_ecu_id([0x5A, 0x9B] + list(rec))
+        assert ident.part_number == "8E0909518AK"
+        assert ident.coding == "16711" and ident.wsc == "04864"
+        assert ident.component == "1.8L R4/5VT     G01"
+        assert ident.extra == ["0006", "00d2"]
+
     def test_short_record_is_bare_part_number(self):
         ident = KWP2000("COMX")._parse_ecu_id([0x5A, 0x9B] + list(b"8D0907551M "))
         assert ident.part_number == "8D0907551M"

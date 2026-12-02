@@ -47,6 +47,7 @@ class FakeECU:
     echo = True
     faults: list[tuple[int, int, int]] = []     # (hi, lo, status)
     ident = IDENT
+    keys = bytes([0x01, 0x8A])                   # what the 5-baud init answers
 
     def __init__(self, *a, **kw):
         self.is_open = True
@@ -76,7 +77,7 @@ class FakeECU:
             if addr in self.answers_at:
                 # the real ECU answers 60-300 ms later, after the tester has
                 # flushed the stray byte the break produced on RX
-                self._deferred = bytes([0x55, 0x01, 0x8A])
+                self._deferred = b"\x55" + self.keys
                 self._phase = "init"
 
     def _decode_addr(self):
@@ -207,6 +208,7 @@ def ecu(monkeypatch):
     FakeECU.echo = True
     FakeECU.faults = []
     FakeECU.ident = IDENT
+    FakeECU.keys = bytes([0x01, 0x8A])
 
 
 class TestSlowInit:
@@ -241,6 +243,17 @@ class TestSlowInit:
         with pytest.raises(KWPError):
             kwp.connect()
         assert ports[0].is_open is False
+
+    def test_kwp2000_key_bytes_are_refused(self, ecu):
+        """Stock ME7.5 8E0909518AK: 5-baud init at 0x01 answers EF 8F."""
+        ports = ecu(keys=bytes([0xEF, 0x8F]))
+        kwp = KWP1281("COMX", cable_type=CABLE_FTDI)
+        with pytest.raises(KWPError) as ei:
+            kwp.connect()
+        assert "KW 2031" in str(ei.value) and "kwp2000" in str(ei.value)
+        assert ports[0].is_open is False
+        # no ~KB2 was sent to an ECU we are not going to talk KW1281 to
+        assert all(len(w) != 1 for w in getattr(ports[0], "writes", []))
 
     def test_port_not_reopened(self, ecu):
         """Reopening after the init would lose the sync byte."""
