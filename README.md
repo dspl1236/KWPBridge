@@ -127,9 +127,9 @@ TP2.0/CAN section above.
 
 | Cable | `--cable` flag | Notes |
 |-------|---------------|-------|
-| FTDI-based KKL (generic 409.1) | `ftdi` | **Recommended.** Real FTDI FT232RL chip. Creates COM port. ~$15. |
-| CH340-based KKL | `ch340` | Budget option. Creates COM port. May be unreliable on some systems. |
-| Ross-Tech KKL-USB (old, discontinued) | `ross_tech` | Legacy. Older FTDI-based Ross-Tech cables that created COM ports. Cable firmware handles 5-baud init. |
+| FTDI-based KKL (generic 409.1) | `ftdi` | **Recommended.** Real FTDI FT232RL chip. Creates COM port. ~$15. KWP1281 bench-verified 2026-12-02 (FT232R, Linux, Bosch ME7.5 answering KW 1281). |
+| CH340-based KKL | `ch340` | Budget option. Creates COM port. Same code path as FTDI; untested. |
+| Ross-Tech KKL-USB (old, discontinued) | `ross_tech` | Legacy. Older FTDI-based Ross-Tech cables that created COM ports. Cable firmware handles 5-baud init. Untested. |
 | Any | `auto` | **Default.** Detects cable type from USB VID/PID on connection. |
 
 **NOT compatible:**
@@ -520,10 +520,21 @@ For bench testing with a standalone ECU:
 3. For ME7: ensure pin 16 (battery +) and pin 4/5 (ground) are connected
    on the OBD connector.
 4. Run `python -m kwpbridge --port COM3 --scan` to identify the ECU.
-5. Use `--protocol kwp2000` for ME7 bench work to
-   skip the KWP1281 detection delay.
+5. Use `--protocol kwp1281` or `--protocol kwp2000` once you know which
+   one the ECU answers, to skip the other protocol's timeout.
 
-The ME7.5 AWP ECU accepts KWP2000 connections without the engine running.
+### What has run on hardware
+
+| Date | Setup | Result |
+|------|-------|--------|
+| 2026-12-02 | FT232R KKL on Linux, `--cable ftdi`, bench ME7.5 (ident `…032BT`, `1.8L R4/870`), 12 V + ignition | KWP1281: 5-baud init, KW 1281, 4 ident blocks, groups 1 and 4, 11 DTCs over three `0xFC` blocks, `0x06` end block; 41 group reads in 20 s at `--poll-hz 5`, no errors. KWP2000 fast init at header `0x01` and `0x10`: no answer, this ECU is KW1281-only. |
+
+The same ECU showed what the serial layer got wrong before this was run
+(no per-byte complement handshake, XOR "checksum" instead of the `0x03`
+end byte, 8N1 address instead of 7O1, port reopened after the init, own
+TX echo read as data).  Treat anything not in this table as untested.
+
+The ME7.5 AWP ECU accepts connections without the engine running.
 Groups 1, 2, 4, 60, 61 are readable in key-on/engine-off. Groups 22, 23,
 91, 94 require the engine running.
 
@@ -602,8 +613,8 @@ python -m kwpbridge.mock --ecu 7a        # 7A 20v
 | **MED9.1 live connection** | KWP2000 over TP2.0 CAN not yet implemented — requires CAN interface, not KKL cable | Planned |
 | **Ignition formula 0x09** | Two-byte formula `(a*256+b)*0.1-100` may not match all ECUs — verify against real data | Needs verification |
 | **Lambda formula 0x27** | Non-standard factor 0.00006104 — verify against ME7 ECU data | Needs verification |
-| **KWP1281 block counter** | Counter not validated on receive — desync goes undetected | TODO |
-| **KWP1281 echo bytes** | Echo bytes from Ross-Tech cables not consumed — may corrupt reads | TODO |
+| **KWP1281 on Ross-Tech / CH340 cables** | Shares the bench-verified FTDI path (echo detected per session, complement handshake) but has not been run on either cable | Needs hardware |
+| **KWP2000 on hardware** | Fast init (`0x81` → `0xC1` key bytes), header `0x10` fall-back and session byte probing have only run against fakes; the bench ME7.5 is KW1281-only | Needs a KWP2000 ECU |
 | **GUI fault read/clear** | Fault operations run on main thread — blocks UI and races with worker | TODO |
 | **Missing formula bytes** | 0x15 (battery V), 0x16 (current), 0x19 (air mass), 0x1A (knock), 0x21 (%) not implemented | TODO |
 | **No GUI tests** | GaugeWidget, KWPBridgeWindow, ConnectionWorker have no headless tests | TODO |
