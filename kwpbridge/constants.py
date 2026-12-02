@@ -58,7 +58,8 @@ CABLE_AUTO       = "auto"        # detect from USB VID/PID
 # Service request IDs
 KWP2000_START_COMM          = 0x81   # startCommunication (ISO 14230-2; first request after fast init)
 KWP2000_START_SESSION       = 0x10   # startDiagnosticSession
-KWP2000_STOP_SESSION        = 0x20   # stopDiagnosticSession
+KWP2000_STOP_SESSION        = 0x20   # stopDiagnosticSession (ME7.5 answers NRC 0x11)
+KWP2000_STOP_COMM           = 0x82   # stopCommunication: ME7.5 answers C2 and is free at once
 KWP2000_ECU_RESET           = 0x11   # ecuReset
 KWP2000_SECURITY_ACCESS     = 0x27   # securityAccess (seed/key)
 KWP2000_TESTER_PRESENT      = 0x3E   # testerPresent (keep-alive)
@@ -99,12 +100,12 @@ KWP2000_ECU_ADDR            = 0x01   # engine ECU (same as KWP1281); default hea
 #   ABS 0x03 -> 0x28   CONFIRMED on a Bosch/ATE MK60 8N0907379H (Audi TT 8N
 #                      2003, issue #1 follow-up by lkusinski); also what
 #                      kw1281test's Kwp2000Addressing.cs reports.
-#   Engine 0x01 -> 0x10  REPORTED on one car only: ME7.5 8N0906018CB answers
-#                      KWP2000 fast init at header 0x10, not 0x01 (same
-#                      report).  0x01 is still tried first, so the default
-#                      path is unchanged.  Note that this ECU rejected 0x21
-#                      (NRC 0x12) and 0x18 (NRC 0x10): its measuring blocks
-#                      and DTCs are KW1281 only.
+#   Engine 0x01 -> 0x10  CONFIRMED on two ME7.5: 8N0906018CB (same report)
+#                      and the bench ...032BT (2026-12-02, KW 2031 key bytes
+#                      EF 8F).  Both are silent at header 0x01 and 0x11.
+#                      0x01 is still tried first.  The TT's ECU rejected
+#                      0x21 (NRC 0x12) and 0x18 (NRC 0x10): its measuring
+#                      blocks and DTCs are KW1281 only.
 KWP2000_HEADER_TARGETS      = {
     ADDR_ENGINE: (ADDR_ENGINE, 0x10),
     ADDR_ABS:    (ADDR_ABS, 0x28),
@@ -113,10 +114,17 @@ KWP2000_HEADER_TARGETS      = {
 # Header format byte — ISO 14230
 # 0x80 = physical addressing, no length in header
 # 0xC0 = physical addressing, length in header
-KWP2000_FMT_PHYSICAL        = 0x80
-KWP2000_FMT_PHYSICAL_LEN    = 0xC0
+KWP2000_FMT_PHYSICAL        = 0x80   # physical addressing; low 6 bits = payload length
+KWP2000_FMT_PHYSICAL_LEN    = 0xC0   # (alias kept for callers)
+KWP2000_FMT_LEN_MASK        = 0x3F   # length field inside the format byte
+# Requests go out as [0x80|len][tgt][src][payload][cks] ("short header").
+# The form with a separate length byte, [0x80][tgt][src][len][payload][cks],
+# is also legal ISO 14230 but the bench ME7.5 answers it with 7F 81 11
+# (serviceNotSupported) while taking the short form (2026-12-02).
+# Responses are parsed in either form.
 
 # Fast init timing (seconds)
+KWP2000_FAST_INIT_IDLE_S    = 0.300   # W5: bus idle before the wake-up pattern
 KWP2000_FAST_INIT_LOW_MS    = 0.025   # 25ms K-line low  (Tini_L)
 KWP2000_FAST_INIT_HIGH_MS   = 0.025   # 25ms K-line high (Twup = 50ms total), then
                                       # StartCommunication follows at once

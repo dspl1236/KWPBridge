@@ -24,6 +24,21 @@ from kwpbridge.kwp2000 import KWP2000, KWP2000Error
 
 ENGINE_ONLY = {0x01: b"8D0907551M"}
 
+# 0x1A 0x9B record of the bench ME7.5, 2026-12-02 (46 bytes after 5A 9B)
+BENCH_9B = bytes.fromhex(
+    "30 36 41 55 4e 49 30 33 32 42 54 20 30 30 30 31 00 00 1d 56 00 00 00 01"
+    "30 35 31 2e 38 4c 20 52 34 2f 38 37 30 20 20 20 20 20 47 30 39 20")
+# 0x18 00 FF 00 reply of the same ECU: 58 0B then 11 x [hi lo status]
+BENCH_DTCS = bytes.fromhex(
+    "02 01 34 02 03 34 02 04 34 02 64 32 06 00 68 06 00 28 06 00 64 06 87 61"
+    "01 13 62 01 18 62 15 23 64")
+
+
+def ident_record(part_number: bytes, component: bytes = b"1.8L R4/5VT     G   ") -> bytes:
+    """Build a 46-byte 0x9B record like the bench ECU's around a part number."""
+    return (part_number.ljust(12) + b"0001" + bytes.fromhex("00 00 1d 56 00 00 00 01")
+            + b"05" + component.ljust(20))
+
 
 class FakeSerial:
     """Scripted K-line: answers a request only when its header target is in
@@ -58,25 +73,47 @@ class FakeSerial:
     def reset_input_buffer(self):
         pass
 
+    long_header_reply = False     # answer responses with a separate length byte
+
+    @staticmethod
+    def split(frame: bytes):
+        """(tgt, sid, data) of a request in either header form."""
+        fmt = frame[0]
+        if fmt & 0x3F:
+            n, off = fmt & 0x3F, 3
+        else:
+            n, off = frame[3], 4
+        payload = list(frame[off:off + n])
+        return frame[1], payload[0], payload[1:]
+
     def write(self, data: bytes):
         data = bytes(data)
         self.writes.append(data)
-        tgt, sid = data[1], data[4]
-        req = list(data[5:-1])
+        tgt, sid, req = self.split(data)
         echo = data if self.echo else b""
         if tgt not in self.answers:
             self._rx = echo          # silent module: only the echo comes back
             return
-        if sid == KWP2000_START_COMM:
+        if data[0] & 0x3F == 0:      # bench ME7.5: long header -> serviceNotSupported
+            payload = [KWP2000_NEG_RESPONSE, sid, 0x11]
+        elif sid == KWP2000_START_COMM:
             payload = [0xC1] + list(self.key_bytes)
         elif sid == KWP2000_START_SESSION and self.sessions is not None \
                 and req[0] not in self.sessions:
             payload = [KWP2000_NEG_RESPONSE, sid, 0x12]   # subFunctionNotSupported
         elif sid == 0x1A:            # readEcuIdentification
-            payload = [0x5A] + req + list(self.answers[tgt])
+            payload = [0x5A] + req + list(ident_record(self.answers[tgt]))
+        elif sid == 0x18:            # readDTCByStatus: only 00 FF 00 is taken
+            if req == [0x00, 0xFF, 0x00]:
+                payload = [0x58, len(BENCH_DTCS) // 3] + list(BENCH_DTCS)
+            else:
+                payload = [KWP2000_NEG_RESPONSE, sid, 0x12]
         else:
             payload = [sid + 0x40] + req
-        frame = [KWP2000_FMT_PHYSICAL, KWP2000_TESTER_ADDR, tgt, len(payload)] + payload
+        if self.long_header_reply:
+            frame = [KWP2000_FMT_PHYSICAL, KWP2000_TESTER_ADDR, tgt, len(payload)] + payload
+        else:
+            frame = [KWP2000_FMT_PHYSICAL | len(payload), KWP2000_TESTER_ADDR, tgt] + payload
         self._rx = echo + bytes(frame + [sum(frame) & 0xFF])
 
     def read(self, n: int) -> bytes:
@@ -118,6 +155,7 @@ def fake(monkeypatch):
     FakeSerial.sessions = None
     FakeSerial.key_bytes = (0xEF, 0x8F)
     FakeSerial.echo = True
+    FakeSerial.long_header_reply = False
 
 
 def _targets(ser: FakeSerial) -> list[int]:
@@ -125,11 +163,16 @@ def _targets(ser: FakeSerial) -> list[int]:
 
 
 def _session_bytes(ser: FakeSerial) -> list[int]:
-    return [w[5] for w in ser.writes if w[4] == KWP2000_START_SESSION]
+    out = []
+    for w in ser.writes:
+        _, sid, data = FakeSerial.split(w)
+        if sid == KWP2000_START_SESSION:
+            out.append(data[0])
+    return out
 
 
 def _sids(ser: FakeSerial, tgt: int) -> list[int]:
-    return [w[4] for w in ser.writes if w[1] == tgt]
+    return [FakeSerial.split(w)[1] for w in ser.writes if w[1] == tgt]
 
 
 class TestHeaderTarget:
@@ -214,12 +257,19 @@ class TestHeaderTarget:
         assert KWP2000_HEADER_TARGETS[ADDR_ENGINE] == (ADDR_ENGINE, 0x10)
         assert ADDR_INSTRUMENTS not in KWP2000_HEADER_TARGETS
 
-    def test_build_frame_checksum(self):
+    def test_build_frame_short_header(self):
+        """Length rides in the format byte; what the bench ME7.5 accepts."""
         kwp = KWP2000("COMX")
         kwp._target = 0x17
         f = kwp._build_frame(0x21, [0x01])
-        assert f[:4] == bytes([0x80, 0x17, 0xF1, 2])
-        assert f[-1] == sum(f[:-1]) & 0xFF
+        assert f == bytes([0x82, 0x17, 0xF1, 0x21, 0x01, (0x82 + 0x17 + 0xF1 + 0x22) & 0xFF])
+        kwp._target = 0x10
+        assert kwp._build_frame(0x81) == bytes.fromhex("81 10 f1 81 03")   # bench TX
+
+    def test_build_frame_rejects_oversize(self):
+        kwp = KWP2000("COMX")
+        with pytest.raises(KWP2000Error):
+            kwp._build_frame(0x3B, [0] * 63)
 
 
 class TestSessionType:
@@ -241,8 +291,8 @@ class TestSessionType:
         try:
             kwp.connect()
             assert kwp.target == 0x10 and kwp.session_type == 0x81
-            at_0x10 = [w[5] for w in ports[0].writes
-                       if w[1] == 0x10 and w[4] == KWP2000_START_SESSION]
+            at_0x10 = [FakeSerial.split(w)[2][0] for w in ports[0].writes
+                       if w[1] == 0x10 and FakeSerial.split(w)[1] == KWP2000_START_SESSION]
             assert at_0x10 == [0x89, 0x81]
         finally:
             kwp.disconnect()
@@ -317,6 +367,108 @@ class TestEcho:
             kwp.disconnect()
 
 
+class TestIdentAndFaults:
+
+    def test_bench_record_parsed(self):
+        ident = KWP2000("COMX")._parse_ecu_id([0x5A, 0x9B] + list(BENCH_9B))
+        assert ident.part_number == "06AUNI032BT"
+        assert ident.component == "1.8L R4/870     G09"
+        assert ident.coding == "07510" and ident.wsc == "00001"
+        assert ident.extra == ["0001", "05"]
+
+    def test_short_record_is_bare_part_number(self):
+        ident = KWP2000("COMX")._parse_ecu_id([0x5A, 0x9B] + list(b"8D0907551M "))
+        assert ident.part_number == "8D0907551M"
+
+    def test_empty_record(self):
+        assert KWP2000("COMX")._parse_ecu_id([]).part_number == "UNKNOWN"
+
+    def test_read_faults_uses_00_ff_00(self, fake):
+        ports = fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            kwp.connect()
+            faults = kwp.read_faults()
+            req = [FakeSerial.split(w) for w in ports[0].writes if FakeSerial.split(w)[1] == 0x18]
+            assert req[-1][2] == [0x00, 0xFF, 0x00]
+            assert len(faults) == 11
+            assert faults[0].code == 0x0201 and faults[0].status == 0x34
+            assert faults[0].fmt == "sae" and faults[0].code_str == "P0201"
+            assert faults[-1].code_str == "P1523"
+        finally:
+            kwp.disconnect()
+
+    def test_start_comm_refused_still_connects(self, fake):
+        """Bench: reconnect inside the ECU's session timeout gets 7F 81 11
+        on StartCommunication, then startDiagnosticSession works."""
+        class AlreadyOpen(FakeSerial):
+            def write(self, data):
+                tgt, sid, _ = self.split(bytes(data))
+                if sid == KWP2000_START_COMM and tgt in self.answers:
+                    self.writes.append(bytes(data))
+                    echo = bytes(data) if self.echo else b""
+                    frame = [0x83, KWP2000_TESTER_ADDR, tgt, 0x7F, sid, 0x11]
+                    self._rx = echo + bytes(frame + [sum(frame) & 0xFF])
+                    return
+                super().write(data)
+        fake(AlreadyOpen)
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            ident = kwp.connect()
+            assert ident.part_number == "8D0907551M"
+            assert kwp.key_bytes is None
+        finally:
+            kwp.disconnect()
+
+
+class TestDisconnect:
+
+    def test_sends_stop_communication(self, fake):
+        ports = fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        kwp.connect()
+        kwp.disconnect()
+        sids = [FakeSerial.split(w)[1] for w in ports[0].writes]
+        assert sids[-1] == 0x82 and 0x20 not in sids
+        assert ports[0].is_open is False
+
+
+class TestResponseHeaderForms:
+
+    def test_short_header_reply(self, fake):
+        """Bench ME7.5: 83 F1 10 C1 EF 8F C3."""
+        ports = fake(answers={0x10: b"06A906032BT"})
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            ident = kwp.connect()
+            assert kwp.target == 0x10 and kwp.keyword == 2031
+            assert ident.part_number == "06A906032BT"
+            assert ports[0].writes[0] == bytes.fromhex("81 01 f1 81 f4")
+        finally:
+            kwp.disconnect()
+
+    def test_long_header_reply(self, fake):
+        """An ECU that answers with a separate length byte is parsed too."""
+        FakeSerial.long_header_reply = True
+        fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            ident = kwp.connect()
+            assert ident.part_number == "8D0907551M"
+        finally:
+            kwp.disconnect()
+
+    def test_bench_frames_verbatim(self):
+        """Replay of the 2026-12-02 bench exchange through the parser."""
+        kwp = KWP2000("COMX")
+        kwp._target = 0x10
+        kwp._ser = type("S", (), {"read": staticmethod(
+            iter([bytes.fromhex("83 f1 10"), bytes.fromhex("c1 ef 8f c3")]).__next__)})()
+        kwp._ser.read = lambda n, it=iter([bytes.fromhex("83 f1 10"),
+                                           bytes.fromhex("c1 ef 8f c3")]): next(it)
+        assert kwp._recv_response(0x81) == [0xC1, 0xEF, 0x8F]
+
+
 class TestStartCommunication:
 
     def test_sent_right_after_wakeup(self, fake):
@@ -339,7 +491,7 @@ class TestStartCommunication:
         try:
             kwp.connect()
             first = ports[0].writes[0]
-            assert first == bytes([0x80, ADDR_ENGINE, KWP2000_TESTER_ADDR, 1,
+            assert first == bytes([0x81, ADDR_ENGINE, KWP2000_TESTER_ADDR,
                                    KWP2000_START_COMM, sum(first[:-1]) & 0xFF])
         finally:
             kwp.disconnect()

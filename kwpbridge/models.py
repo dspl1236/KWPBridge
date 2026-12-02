@@ -57,10 +57,13 @@ class FaultCode:
     code:        int         # raw 2-byte fault code
     status:      int         # status byte
     description: str = ""    # human-readable description (from ECU def)
+    fmt:         str = "vag" # "vag": 5-digit VAG code (KW1281); "sae": P-code (KWP2000 0x18)
 
     @property
     def code_str(self) -> str:
-        """Format as VAG fault code string e.g. '00515'."""
+        """'00515' for a VAG code, 'P0201' for an SAE code."""
+        if self.fmt == "sae":
+            return f"P{self.code:04X}"
         return f"{self.code:05d}"
 
     @property

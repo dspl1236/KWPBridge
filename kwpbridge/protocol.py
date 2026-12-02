@@ -375,9 +375,10 @@ class KWP1281:
                 break
 
             if block_type == BLK_ID:
-                # Identification string block — ASCII, may carry stray
-                # high-bit bytes (seen on a bench ME7.5); keep them readable
-                s = bytes(data).decode('latin-1').strip()
+                # Identification string block — 7-bit ASCII.  The bench
+                # ME7.5 sets bit 7 on the first byte (B0 for '0'); over
+                # KWP2000 the same ECU sends 30, so the bit is not data.
+                s = bytes(b & 0x7F for b in data).decode('ascii', errors='replace').strip()
                 strings.append(s)
                 log.debug(f"ID string: {s!r}")
                 self._send_block(BLK_ACK, [])     # ECU sends the next one
