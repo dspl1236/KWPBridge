@@ -1,61 +1,82 @@
-"""Tests for KWP1281 measuring block formula decoding."""
+"""Tests for KWP1281 measuring block formula decoding.
+
+The exact cases come from the bench ME7.5 (2026-12-02, KW1281, engine off);
+the rest exercise the community table.
+"""
 
 import sys
-sys.path.insert(0, '/home/claude/KWPBridge')
-from kwpbridge.formula import decode_cell, FORMULA
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from kwpbridge.formula import decode_cell, FORMULA, BENCH_VERIFIED
 
 
-def test_rpm_formula():
-    # Formula 0x08: RPM = (A*256+B) * 0.25
-    # 850 RPM = 3400 raw = A=13, B=72
-    raw = 3400
-    a, b = raw >> 8, raw & 0xFF
-    value, unit, display = decode_cell(0x08, a, b)
-    assert abs(value - 850.0) < 0.1
-    assert unit == "RPM"
+class TestBenchCells:
+    """Bytes read from a real ECU and what they must decode to."""
+
+    @pytest.mark.parametrize("cell, value, unit", [
+        ((0x01, 0xC8, 0x00), 0.0,   "rpm"),   # engine speed, engine off
+        ((0x05, 0x0A, 0x34), -48.0, "°C"),    # coolant / IAT, open sensor floor
+        ((0x14, 0x64, 0x80), 0.0,   "%"),     # lambda control
+        ((0x15, 0x46, 0xC4), 13.72, "V"),     # battery on the bench
+    ])
+    def test_value(self, cell, value, unit):
+        v, u, _ = decode_cell(*cell)
+        assert v == pytest.approx(value, abs=0.01)
+        assert u == unit
+
+    def test_flags(self):
+        v, u, text = decode_cell(0x10, 0xFF, 0x36)
+        assert text == "00110110" and v == 0x36
+
+    def test_bench_set_is_in_table(self):
+        assert BENCH_VERIFIED <= set(FORMULA)
 
 
-def test_temperature_formula():
-    # Formula 0x12: temp = (A*256+B)*0.1 - 273.15
-    # 87°C = 3601.5 raw -> A=14, B=25... approx
-    # Test: raw=3601 -> 3601*0.1 - 273.15 = 86.95
-    raw = 3601
-    a, b = raw >> 8, raw & 0xFF
-    value, unit, display = decode_cell(0x12, a, b)
-    assert abs(value - 86.95) < 0.1
-    assert unit == "°C"
+class TestTable:
 
+    def test_rpm_scaling(self):
+        v, _, disp = decode_cell(1, 200, 20)          # 0.2 * 200 * 20
+        assert v == 800 and disp == "800 rpm"
 
-def test_voltage_formula():
-    # Formula 0x07: voltage = (A*256+B) * 0.001
-    # 13.8V = 13800 raw = A=53, B=232
-    raw = 13800
-    a, b = raw >> 8, raw & 0xFF
-    value, unit, display = decode_cell(0x07, a, b)
-    assert abs(value - 13.8) < 0.01
-    assert unit == "V"
+    def test_temperature_offset(self):
+        assert decode_cell(5, 10, 190)[0] == pytest.approx(90.0)
 
+    def test_signed_percent(self):
+        assert decode_cell(20, 100, 64)[0] == pytest.approx(-50.0)
+        assert decode_cell(20, 100, 255)[0] == pytest.approx(99.22, abs=0.01)
 
-def test_unknown_formula_fallback():
-    # Unknown formula should return raw value without crashing
-    value, unit, display = decode_cell(0xAB, 0x12, 0x34)
-    assert value == 0x1234
-    assert "formula=0xAB" in display
+    def test_factor_lambda_style(self):
+        assert decode_cell(11, 100, 128)[0] == pytest.approx(1.0)
 
+    def test_text_formulas(self):
+        assert decode_cell(10, 0, 0)[2] == "COLD"
+        assert decode_cell(10, 0, 1)[2] == "WARM"
+        assert decode_cell(17, ord("A"), ord("B"))[2] == "AB"
+        assert decode_cell(44, 3, 7)[2] == "3:07"
 
-def test_all_formulas_dont_crash():
-    # All defined formulas should decode without exception
-    for formula_id, entry in FORMULA.items():
-        value, unit, display = decode_cell(formula_id, 100, 50)
-        assert isinstance(value, float)
-        assert isinstance(unit, str)
-        assert isinstance(display, str)
+    def test_divide_by_zero_guarded(self):
+        for f in (33, 50, 61):
+            v, _, disp = decode_cell(f, 0, 0)
+            assert "decode_err" not in disp
 
+    def test_unknown_formula_fallback(self):
+        value, unit, display = decode_cell(0xAB, 0x12, 0x34)
+        assert value == 0x1234 and unit == ""
+        assert "formula=0xAB" in display
 
-if __name__ == "__main__":
-    test_rpm_formula()
-    test_temperature_formula()
-    test_voltage_formula()
-    test_unknown_formula_fallback()
-    test_all_formulas_dont_crash()
-    print("All formula tests passed")
+    def test_all_formulas_decode(self):
+        for formula_id in FORMULA:
+            for a, b in ((0, 0), (100, 50), (255, 255)):
+                value, unit, display = decode_cell(formula_id, a, b)
+                assert isinstance(value, float) and display
+                assert "decode_err" not in display
+
+    def test_old_invented_ids_are_gone(self):
+        """The previous table put RPM at 8 as a 16-bit value and temperature
+        at 0x12 in Kelvin; neither is KW1281."""
+        assert FORMULA[8].unit == ""
+        assert FORMULA[0x12].unit == "mbar"

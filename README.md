@@ -626,13 +626,12 @@ python -m kwpbridge.mock --ecu 7a        # 7A 20v
 | Area | Issue | Status |
 |------|-------|--------|
 | **MED9.1 live connection** | KWP2000 over TP2.0 CAN not yet implemented — requires CAN interface, not KKL cable | Planned |
-| **Ignition formula 0x09** | Two-byte formula `(a*256+b)*0.1-100` may not match all ECUs — verify against real data | Needs verification |
-| **Lambda formula 0x27** | Non-standard factor 0.00006104 — verify against ME7 ECU data | Needs verification |
+| **KW1281 formula table** | Standard community table in `formula.py`; formulas 1, 5, 16, 20, 21 checked byte-for-byte against the bench ME7.5 (group 1 and 4), the other ~60 are not | Partly verified |
 | **KWP1281 on Ross-Tech / CH340 cables** | Shares the bench-verified FTDI path (echo detected per session, complement handshake) but has not been run on either cable | Needs hardware |
 | **KWP2000 measuring blocks on ME7.5** | Both ME7.5 seen so far (bench, Audi TT 8N) refuse `0x21`/`0x22` under every session byte that works; KWP2000 gives ident, DTCs and sessions, groups need KW1281 (`--protocol auto` picks it first) | Hardware fact, not a bug |
 | **KWP2000 ident record** | Coding / WSC split of the `0x9B` record (`00 00 1D 56` → 07510, `00 00 00 01` → 00001) read off one ECU | PROVISIONAL |
 | **GUI fault read/clear** | Fault operations run on main thread — blocks UI and races with worker | TODO |
-| **Missing formula bytes** | 0x15 (battery V), 0x16 (current), 0x19 (air mass), 0x1A (knock), 0x21 (%) not implemented | TODO |
+| **Engine fault descriptions** | The DIDB has no 16xxx–18xxx engine codes; KW1281 faults print as `17645 / P1237` and KWP2000 faults as `P0201 / 16585` (mapping checked on the bench) but without text | Needs a P-code table |
 | **No GUI tests** | GaugeWidget, KWPBridgeWindow, ConnectionWorker have no headless tests | TODO |
 
 ---
