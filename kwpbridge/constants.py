@@ -52,6 +52,7 @@ CABLE_AUTO       = "auto"        # detect from USB VID/PID
 # ── KWP2000 / ISO 14230 service identifiers ──────────────────────────────────
 
 # Service request IDs
+KWP2000_START_COMM          = 0x81   # startCommunication (ISO 14230-2; first request after fast init)
 KWP2000_START_SESSION       = 0x10   # startDiagnosticSession
 KWP2000_STOP_SESSION        = 0x20   # stopDiagnosticSession
 KWP2000_ECU_RESET           = 0x11   # ecuReset
@@ -112,9 +113,9 @@ KWP2000_FMT_PHYSICAL        = 0x80
 KWP2000_FMT_PHYSICAL_LEN    = 0xC0
 
 # Fast init timing (seconds)
-KWP2000_FAST_INIT_LOW_MS    = 0.025   # 25ms K-line low
-KWP2000_FAST_INIT_HIGH_MS   = 0.025   # 25ms K-line high
-KWP2000_FAST_INIT_WAIT_MS   = 0.300   # 300ms wait after init before first request
+KWP2000_FAST_INIT_LOW_MS    = 0.025   # 25ms K-line low  (Tini_L)
+KWP2000_FAST_INIT_HIGH_MS   = 0.025   # 25ms K-line high (Twup = 50ms total), then
+                                      # StartCommunication follows at once
 
 # Keep-alive interval
 KWP2000_KEEPALIVE_S         = 1.5    # send testerPresent every 1.5s

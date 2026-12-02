@@ -23,6 +23,10 @@ Cable notes:
     We hold a break for 25ms then release it, through pyserial's
     ``break_condition`` property (``send_break`` as the fallback);
     the pre-3.0 ``setBreak()`` method no longer exists in pyserial 3.x.
+    Right after the 25ms high period the ISO 14230-2 StartCommunication
+    request (0x81) goes out; the ECU answers 0xC1 + two key bytes
+    (KW 2031 on an ME7.5) and only then does startDiagnosticSession
+    follow.  Confirmed order on an Audi TT 8N (issue #1 / PR #3).
 
 Addressing:
   - ``connect(address)`` takes the module's K-line address (0x01 engine,
@@ -56,7 +60,7 @@ from .constants import (
     BYTE_TIMEOUT,
     CABLE_ROSS_TECH, CABLE_AUTO,
     ADDR_ENGINE,
-    KWP2000_START_SESSION, KWP2000_STOP_SESSION,
+    KWP2000_START_COMM, KWP2000_START_SESSION, KWP2000_STOP_SESSION,
     KWP2000_TESTER_PRESENT, KWP2000_READ_DATA_LOCAL,
     KWP2000_READ_DTC_STATUS, KWP2000_CLEAR_DTC,
     KWP2000_READ_ECU_ID,
@@ -65,7 +69,7 @@ from .constants import (
     KWP2000_TESTER_ADDR, KWP2000_ECU_ADDR, KWP2000_HEADER_TARGETS,
     KWP2000_FMT_PHYSICAL,
     KWP2000_FAST_INIT_LOW_MS, KWP2000_FAST_INIT_HIGH_MS,
-    KWP2000_FAST_INIT_WAIT_MS, KWP2000_KEEPALIVE_S,
+    KWP2000_KEEPALIVE_S,
     KWP2000_ID_ECU_PARTNUM,
 )
 from .models  import MeasuringBlock, MeasuringCell, FaultCode, ECUIdentification
@@ -129,6 +133,7 @@ class KWP2000:
         self._ser:        serial.Serial | None = None
         self._target:     int   = KWP2000_ECU_ADDR   # ISO 14230 header target
         self._session_type: int = KWP2000_SESSION_DEFAULT  # byte accepted by 0x10
+        self._key_bytes: tuple[int, int] | None = None     # from StartCommunication
         self._ecu_def                         = None
         self._ecu_id:     ECUIdentification | None = None
         self._connected:  bool  = False
@@ -242,6 +247,20 @@ class KWP2000:
         """startDiagnosticSession byte the ECU accepted (set by connect())."""
         return self._session_type
 
+    @property
+    def key_bytes(self) -> Optional[tuple[int, int]]:
+        """(KB1, KB2) from the StartCommunication response; None when the
+        cable did the init in firmware and no 0xC1 was seen by us."""
+        return self._key_bytes
+
+    @property
+    def keyword(self) -> Optional[int]:
+        """Keyword decoded from the key bytes (2031 for KWP2000 fast init)."""
+        if self._key_bytes is None:
+            return None
+        kb1, kb2 = self._key_bytes
+        return ((kb2 & 0x7F) << 7) | (kb1 & 0x7F)
+
     def read_group(self, group: int) -> MeasuringBlock:
         """
         Read a measuring block by group number (1-250).
@@ -344,8 +363,9 @@ class KWP2000:
         the port and proceed. We still wait briefly for sync.
 
         FTDI/CH340 dumb cable: use serial break signal to pull K-line
-        low for 25ms, then release for 25ms, then proceed at 10400 baud.
-        The break signal is a clean portable way to generate the timing.
+        low for 25ms, then release for 25ms, then send StartCommunication
+        (0x81) at 10400 baud and expect 0xC1 + key bytes.  The break
+        signal is a clean portable way to generate the timing.
 
         pyserial 3.x exposes the break as the ``break_condition`` property
         (``setBreak()`` was removed in 3.0 and raises AttributeError on
@@ -375,10 +395,25 @@ class KWP2000:
         log.debug("Fast init: K-line high 25ms")
         time.sleep(KWP2000_FAST_INIT_HIGH_MS)
 
-        # Wait for ECU to respond
-        time.sleep(KWP2000_FAST_INIT_WAIT_MS)
-        self._ser.reset_input_buffer()
+        # ISO 14230-2: the StartCommunication request follows the wake-up
+        # pattern immediately (Twup = 50ms from the falling edge).
+        self._start_communication()
         log.debug("Fast init complete")
+
+    def _start_communication(self):
+        """Send StartCommunication (0x81); expect 0xC1 KB1 KB2.
+
+        A silent target raises KWP2000Error from the read timeout, which
+        connect() uses to move on to the next header target.
+        """
+        response = self._send_request(KWP2000_START_COMM)
+        expected = KWP2000_START_COMM + KWP2000_POS_OFFSET  # 0xC1
+        if len(response) < 3 or response[0] != expected:
+            raise KWP2000Error(
+                f"StartCommunication failed. Response: {response!r}")
+        self._key_bytes = (response[1], response[2])
+        log.debug(f"StartCommunication OK: key bytes "
+                  f"{response[1]:02X} {response[2]:02X} (KW {self.keyword})")
 
     def _set_break(self, level: bool) -> bool:
         """Set the serial break level; False when this port cannot hold one."""

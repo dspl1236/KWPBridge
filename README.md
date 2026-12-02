@@ -186,8 +186,11 @@ address goes into the ISO 14230 header as the target byte, so ABS (`0x03`),
 instruments (`0x17`) and other modules can be addressed. A module that is
 woken at one address but answers under another header target is listed in
 `KWP2000_HEADER_TARGETS` (constants.py) and every listed target is tried in
-turn. For each target, `startDiagnosticSession` offers `0x89`, then `0x81`,
-then `0x86` until the ECU accepts one (a silent target is not retried).
+turn. On a dumb (FTDI/CH340) cable each try is the full ISO 14230-2 fast
+init: K-line low 25 ms, high 25 ms, `StartCommunication` (`0x81`, answered
+by `0xC1` + key bytes, KW 2031 on an ME7.5), then `startDiagnosticSession`,
+which offers `0x89`, then `0x81`, then `0x86` until the ECU accepts one (a
+silent target is not retried). Ross-Tech cables do the init in firmware.
 
 | Module | Address | Header targets tried | Session | Status |
 |--------|---------|----------------------|---------|--------|
