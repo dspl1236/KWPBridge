@@ -22,7 +22,8 @@ from kwpbridge.constants import (
 )
 from kwpbridge.protocol import KWP1281, KWPError
 
-IDENT = [b"06A906032BT ", b"1.8L R4/5VT     G   ", b"0001", b"\x00:\xad05"]
+# first byte carries bit 7 as the bench ME7.5 sends it (B0 = '0' | 0x80)
+IDENT = [b"\xb06A906032BT ", b"1.8L R4/5VT     G   ", b"0001", b"\x00:\xad05"]
 GROUP1 = [0x01, 0xC8, 0x00, 0x05, 0x0A, 0x34, 0x14, 0x64, 0x80, 0x10, 0xFF, 0x36]
 
 
@@ -256,8 +257,9 @@ class TestBlocks:
         ports = ecu()
         kwp = KWP1281("COMX", cable_type=CABLE_FTDI)
         ident = kwp.connect()
-        assert ident.part_number == "06A906032BT"
+        assert ident.part_number == "06A906032BT"      # bit 7 of 'B0' dropped
         assert ident.component == "1.8L R4/5VT     G"
+        assert ident.extra == ["0001", "\x00:-05"]
         # one ACK per ident block, counters 2, 4, 6, 8
         acks = [(c, t) for c, t, _ in ports[0].tester_blocks if t == BLK_ACK]
         assert acks == [(2, BLK_ACK), (4, BLK_ACK), (6, BLK_ACK), (8, BLK_ACK)]

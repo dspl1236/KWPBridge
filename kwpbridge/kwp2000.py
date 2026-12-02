@@ -85,7 +85,7 @@ from .constants import (
 )
 from .models  import MeasuringBlock, MeasuringCell, FaultCode, ECUIdentification
 from .formula import decode_cell
-from .ecu_defs import find_ecu_def, get_cell_label, get_fault_description
+from .ecu_defs import find_ecu_def, get_cell_label
 
 log = logging.getLogger(__name__)
 
@@ -324,10 +324,12 @@ class KWP2000:
             raise KWP2000Error("Not connected")
 
         with self._lock:
-            # 0x18 0x82 0xFF 0xFF 0xFF — readDTCByStatus, all statuses
+            # readDTCByStatus: status mask 0x00 (all), DTC group FF00.
+            # The bench ME7.5 answers this one (58 0B + 11 x 3 bytes) and
+            # rejects 0x82 FF FF (NRC 0x12), as did lkusinski's TT 8N.
             response = self._send_request(
                 KWP2000_READ_DTC_STATUS,
-                data=[0x82, 0xFF, 0xFF, 0xFF],
+                data=[0x00, 0xFF, 0x00],
             )
 
         if not response:
@@ -346,11 +348,13 @@ class KWP2000:
             dtc_lo  = response[base + 1]
             status  = response[base + 2]
             code    = (dtc_hi << 8) | dtc_lo
-            desc    = (get_fault_description(self._ecu_def, code)
-                       if self._ecu_def else f"DTC {code:04X}")
+            # KWP2000 reports SAE P-codes (02 01 -> P0201), not the VAG
+            # 5-digit numbers the DIDB is keyed by, so no DIDB lookup here.
+            desc    = (self._ecu_def.faults.get(code) if self._ecu_def else None) \
+                      or f"P{code:04X}"
             faults.append(FaultCode(
                 code=code, description=desc,
-                status=status,
+                status=status, fmt="sae",
             ))
 
         return faults
@@ -417,9 +421,19 @@ class KWP2000:
         """Send StartCommunication (0x81); expect 0xC1 KB1 KB2.
 
         A silent target raises KWP2000Error from the read timeout, which
-        connect() uses to move on to the next header target.
+        connect() uses to move on to the next header target.  A negative
+        response means the ECU already has communication open (bench: a
+        second connect within the ECU's session timeout gets 7F 81 11 and
+        then accepts startDiagnosticSession normally), so it is logged and
+        the session request goes ahead without key bytes.
         """
-        response = self._send_request(KWP2000_START_COMM)
+        try:
+            response = self._send_request(KWP2000_START_COMM)
+        except NegativeResponseError as e:
+            log.debug(f"StartCommunication refused ({e}); communication "
+                      "probably already open, continuing")
+            self._key_bytes = None
+            return
         expected = KWP2000_START_COMM + KWP2000_POS_OFFSET  # 0xC1
         if len(response) < 3 or response[0] != expected:
             raise KWP2000Error(
@@ -470,29 +484,53 @@ class KWP2000:
             + ", ".join(rejected))
 
     def _read_ecu_id(self) -> ECUIdentification:
-        """Read ECU identification string (local ID 0x9B)."""
+        """Read ECU identification (readEcuIdentification 0x1A, local ID 0x9B).
+
+        Record layout as the bench ME7.5 sends it (46 bytes after 5A 9B,
+        2026-12-02); the TT 8N report used the same request:
+          [0:12]  part number, ASCII, space padded   "06AUNI032BT "
+          [12:16] software version, ASCII            "0001"
+          [16:20] coding, big-endian                  00 00 1D 56 -> 07510
+          [20:24] workshop code, big-endian           00 00 00 01 -> 00001
+          [24:26] two ASCII digits, meaning unknown   "05"
+          [26:46] component / system name, ASCII     "1.8L R4/870     G09 "
+        Coding and WSC split is PROVISIONAL (one ECU).  Shorter records are
+        taken as a bare part-number string.
+        """
         try:
             response = self._send_request(
                 KWP2000_READ_ECU_ID, data=[KWP2000_ID_ECU_PARTNUM])
-            # Response: [0x5A][0x9B][ASCII part number bytes...]
-            if response and len(response) > 2:
-                pn_bytes = bytes(response[2:]).decode('ascii', errors='replace').strip()
-                pn_clean = pn_bytes.replace('\x00', '').strip()
-            else:
-                pn_clean = "UNKNOWN"
         except Exception as e:
             log.debug(f"ECU ID read failed: {e}")
-            pn_clean = "UNKNOWN"
+            response = []
+        return self._parse_ecu_id(response)
 
-        ecu_def = find_ecu_def(pn_clean)
-        component = ecu_def.name if ecu_def else "ME7.5 Engine ECU"
+    def _parse_ecu_id(self, response: list[int]) -> ECUIdentification:
+        rec = bytes(response[2:]) if response and len(response) > 2 else b""
 
-        return ECUIdentification(
-            part_number=pn_clean,
-            component=component,
-            coding="",
-            wsc="",
-        )
+        def txt(b: bytes) -> str:
+            return b.decode('latin-1').replace('\x00', '').strip()
+
+        pn, component, coding, wsc, extra = "UNKNOWN", "", "", "", []
+        if len(rec) >= 46:
+            pn        = txt(rec[0:12])
+            extra.append(txt(rec[12:16]))                 # software version
+            coding    = f"{int.from_bytes(rec[16:20], 'big'):05d}"
+            wsc       = f"{int.from_bytes(rec[20:24], 'big'):05d}"
+            extra.append(txt(rec[24:26]))
+            component = txt(rec[26:46])
+            if len(rec) > 46:
+                extra.append(txt(rec[46:]))
+        elif rec:
+            pn = txt(rec) or "UNKNOWN"
+
+        ecu_def = find_ecu_def(pn)
+        if ecu_def:
+            component = component or ecu_def.name
+        elif not component:
+            component = "ME7.5 Engine ECU"
+        return ECUIdentification(part_number=pn, component=component,
+                                 extra=extra, coding=coding, wsc=wsc)
 
     # ── Frame construction and I/O ────────────────────────────────────────────
 

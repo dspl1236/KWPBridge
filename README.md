@@ -541,7 +541,8 @@ For bench testing with a standalone ECU:
 
 | Date | Setup | Result |
 |------|-------|--------|
-| 2026-12-02 | FT232R KKL on Linux, `--cable ftdi`, bench ME7.5 (ident `…032BT`, `1.8L R4/870`), 12 V + ignition | KWP1281: 5-baud init, KW 1281, 4 ident blocks, groups 1 and 4, 11 DTCs over three `0xFC` blocks, `0x06` end block; 41 group reads in 20 s at `--poll-hz 5`, no errors. KWP2000 fast init at header `0x01` and `0x10`: no answer, this ECU is KW1281-only. |
+| 2026-12-02 | FT232R KKL on Linux, `--cable ftdi`, bench ME7.5 (ident `06AUNI032BT`, `1.8L R4/870 G09`), 12 V + ignition | KWP1281: 5-baud init, KW 1281, 4 ident blocks, groups 1 and 4, 11 DTCs over three `0xFC` blocks, `0x06` end block; 41 group reads in 20 s at `--poll-hz 5`, no errors. |
+| 2026-12-02 | same | KWP2000: silent at header `0x01` and `0x11`; at `0x10` fast init → `C1 EF 8F` (KW 2031) with the short header only (the separate-length-byte form gets `7F 81 11`); session `0x89` refused (NRC 0x12), `0x81` and `0x86` accepted; `1A 9B` returns the 46-byte ident record, `1A 80` and `1A 9C` answer too; `18 00 FF 00` returns the same 11 DTCs as P-codes; `21` (any local ID), `22`, `17` and `18 02 FF FF` all refused (NRC 0x12) in both sessions, so measuring blocks stay on KW1281; `20` refused (NRC 0x11); `10 85` (programming) answers `7F 10 78` repeatedly and then the ECU stops talking until the next init, so it is not in the probe list. |
 
 The same ECU showed what the serial layer got wrong before this was run
 (no per-byte complement handshake, XOR "checksum" instead of the `0x03`
@@ -628,7 +629,8 @@ python -m kwpbridge.mock --ecu 7a        # 7A 20v
 | **Ignition formula 0x09** | Two-byte formula `(a*256+b)*0.1-100` may not match all ECUs — verify against real data | Needs verification |
 | **Lambda formula 0x27** | Non-standard factor 0.00006104 — verify against ME7 ECU data | Needs verification |
 | **KWP1281 on Ross-Tech / CH340 cables** | Shares the bench-verified FTDI path (echo detected per session, complement handshake) but has not been run on either cable | Needs hardware |
-| **KWP2000 on hardware** | Fast init (`0x81` → `0xC1` key bytes), header `0x10` fall-back and session byte probing have only run against fakes; the bench ME7.5 is KW1281-only | Needs a KWP2000 ECU |
+| **KWP2000 measuring blocks on ME7.5** | Both ME7.5 seen so far (bench, Audi TT 8N) refuse `0x21`/`0x22` under every session byte that works; KWP2000 gives ident, DTCs and sessions, groups need KW1281 (`--protocol auto` picks it first) | Hardware fact, not a bug |
+| **KWP2000 ident record** | Coding / WSC split of the `0x9B` record (`00 00 1D 56` → 07510, `00 00 00 01` → 00001) read off one ECU | PROVISIONAL |
 | **GUI fault read/clear** | Fault operations run on main thread — blocks UI and races with worker | TODO |
 | **Missing formula bytes** | 0x15 (battery V), 0x16 (current), 0x19 (air mass), 0x1A (knock), 0x21 (%) not implemented | TODO |
 | **No GUI tests** | GaugeWidget, KWPBridgeWindow, ConnectionWorker have no headless tests | TODO |

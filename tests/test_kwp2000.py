@@ -24,6 +24,21 @@ from kwpbridge.kwp2000 import KWP2000, KWP2000Error
 
 ENGINE_ONLY = {0x01: b"8D0907551M"}
 
+# 0x1A 0x9B record of the bench ME7.5, 2026-12-02 (46 bytes after 5A 9B)
+BENCH_9B = bytes.fromhex(
+    "30 36 41 55 4e 49 30 33 32 42 54 20 30 30 30 31 00 00 1d 56 00 00 00 01"
+    "30 35 31 2e 38 4c 20 52 34 2f 38 37 30 20 20 20 20 20 47 30 39 20")
+# 0x18 00 FF 00 reply of the same ECU: 58 0B then 11 x [hi lo status]
+BENCH_DTCS = bytes.fromhex(
+    "02 01 34 02 03 34 02 04 34 02 64 32 06 00 68 06 00 28 06 00 64 06 87 61"
+    "01 13 62 01 18 62 15 23 64")
+
+
+def ident_record(part_number: bytes, component: bytes = b"1.8L R4/5VT     G   ") -> bytes:
+    """Build a 46-byte 0x9B record like the bench ECU's around a part number."""
+    return (part_number.ljust(12) + b"0001" + bytes.fromhex("00 00 1d 56 00 00 00 01")
+            + b"05" + component.ljust(20))
+
 
 class FakeSerial:
     """Scripted K-line: answers a request only when its header target is in
@@ -87,7 +102,12 @@ class FakeSerial:
                 and req[0] not in self.sessions:
             payload = [KWP2000_NEG_RESPONSE, sid, 0x12]   # subFunctionNotSupported
         elif sid == 0x1A:            # readEcuIdentification
-            payload = [0x5A] + req + list(self.answers[tgt])
+            payload = [0x5A] + req + list(ident_record(self.answers[tgt]))
+        elif sid == 0x18:            # readDTCByStatus: only 00 FF 00 is taken
+            if req == [0x00, 0xFF, 0x00]:
+                payload = [0x58, len(BENCH_DTCS) // 3] + list(BENCH_DTCS)
+            else:
+                payload = [KWP2000_NEG_RESPONSE, sid, 0x12]
         else:
             payload = [sid + 0x40] + req
         if self.long_header_reply:
@@ -343,6 +363,60 @@ class TestEcho:
             kwp.connect()
             resp = kwp._send_request(0x3E)        # testerPresent
             assert resp == [0x7E]
+        finally:
+            kwp.disconnect()
+
+
+class TestIdentAndFaults:
+
+    def test_bench_record_parsed(self):
+        ident = KWP2000("COMX")._parse_ecu_id([0x5A, 0x9B] + list(BENCH_9B))
+        assert ident.part_number == "06AUNI032BT"
+        assert ident.component == "1.8L R4/870     G09"
+        assert ident.coding == "07510" and ident.wsc == "00001"
+        assert ident.extra == ["0001", "05"]
+
+    def test_short_record_is_bare_part_number(self):
+        ident = KWP2000("COMX")._parse_ecu_id([0x5A, 0x9B] + list(b"8D0907551M "))
+        assert ident.part_number == "8D0907551M"
+
+    def test_empty_record(self):
+        assert KWP2000("COMX")._parse_ecu_id([]).part_number == "UNKNOWN"
+
+    def test_read_faults_uses_00_ff_00(self, fake):
+        ports = fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            kwp.connect()
+            faults = kwp.read_faults()
+            req = [FakeSerial.split(w) for w in ports[0].writes if FakeSerial.split(w)[1] == 0x18]
+            assert req[-1][2] == [0x00, 0xFF, 0x00]
+            assert len(faults) == 11
+            assert faults[0].code == 0x0201 and faults[0].status == 0x34
+            assert faults[0].fmt == "sae" and faults[0].code_str == "P0201"
+            assert faults[-1].code_str == "P1523"
+        finally:
+            kwp.disconnect()
+
+    def test_start_comm_refused_still_connects(self, fake):
+        """Bench: reconnect inside the ECU's session timeout gets 7F 81 11
+        on StartCommunication, then startDiagnosticSession works."""
+        class AlreadyOpen(FakeSerial):
+            def write(self, data):
+                tgt, sid, _ = self.split(bytes(data))
+                if sid == KWP2000_START_COMM and tgt in self.answers:
+                    self.writes.append(bytes(data))
+                    echo = bytes(data) if self.echo else b""
+                    frame = [0x83, KWP2000_TESTER_ADDR, tgt, 0x7F, sid, 0x11]
+                    self._rx = echo + bytes(frame + [sum(frame) & 0xFF])
+                    return
+                super().write(data)
+        fake(AlreadyOpen)
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        try:
+            ident = kwp.connect()
+            assert ident.part_number == "8D0907551M"
+            assert kwp.key_bytes is None
         finally:
             kwp.disconnect()
 
