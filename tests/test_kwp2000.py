@@ -421,6 +421,18 @@ class TestIdentAndFaults:
             kwp.disconnect()
 
 
+class TestDisconnect:
+
+    def test_sends_stop_communication(self, fake):
+        ports = fake()
+        kwp = KWP2000("COMX", cable_type=CABLE_FTDI)
+        kwp.connect()
+        kwp.disconnect()
+        sids = [FakeSerial.split(w)[1] for w in ports[0].writes]
+        assert sids[-1] == 0x82 and 0x20 not in sids
+        assert ports[0].is_open is False
+
+
 class TestResponseHeaderForms:
 
     def test_short_header_reply(self, fake):

@@ -71,6 +71,7 @@ from .constants import (
     CABLE_ROSS_TECH, CABLE_AUTO,
     ADDR_ENGINE,
     KWP2000_START_COMM, KWP2000_START_SESSION, KWP2000_STOP_SESSION,
+    KWP2000_STOP_COMM,
     KWP2000_TESTER_PRESENT, KWP2000_READ_DATA_LOCAL,
     KWP2000_READ_DTC_STATUS, KWP2000_CLEAR_DTC,
     KWP2000_READ_ECU_ID,
@@ -229,7 +230,14 @@ class KWP2000:
 
         if self._ser and self._ser.is_open:
             try:
-                self._send_request(KWP2000_STOP_SESSION)
+                # StopCommunication (0x82) ends the link: the bench ME7.5
+                # answers C2 and takes a 5-baud init right after.  It
+                # refuses stopDiagnosticSession (0x20, NRC 0x11) and would
+                # otherwise stay in the session for several seconds.
+                try:
+                    self._send_request(KWP2000_STOP_COMM)
+                except NegativeResponseError:
+                    self._send_request(KWP2000_STOP_SESSION)
             except Exception:
                 pass
             try:

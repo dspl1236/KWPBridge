@@ -58,7 +58,8 @@ CABLE_AUTO       = "auto"        # detect from USB VID/PID
 # Service request IDs
 KWP2000_START_COMM          = 0x81   # startCommunication (ISO 14230-2; first request after fast init)
 KWP2000_START_SESSION       = 0x10   # startDiagnosticSession
-KWP2000_STOP_SESSION        = 0x20   # stopDiagnosticSession
+KWP2000_STOP_SESSION        = 0x20   # stopDiagnosticSession (ME7.5 answers NRC 0x11)
+KWP2000_STOP_COMM           = 0x82   # stopCommunication: ME7.5 answers C2 and is free at once
 KWP2000_ECU_RESET           = 0x11   # ecuReset
 KWP2000_SECURITY_ACCESS     = 0x27   # securityAccess (seed/key)
 KWP2000_TESTER_PRESENT      = 0x3E   # testerPresent (keep-alive)
