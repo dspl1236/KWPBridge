@@ -96,7 +96,9 @@ class ProtocolDetector:
         max_attempts:   int   = 2,
         on_status:      object = None,
         bauds:          list[int] | None = None,
+        address_framing: str = "7O1",
     ):
+        self.address_framing = address_framing
         self.port           = port
         self.cable_type     = cable_type
         self.force_protocol = force_protocol
@@ -172,7 +174,8 @@ class ProtocolDetector:
             from .protocol import KWP1281
             baud = getattr(self, "_current_baud", None)
             kw = {"baud": baud} if baud else {}
-            kwp = KWP1281(port=self.port, cable_type=self.cable_type, **kw)
+            kwp = KWP1281(port=self.port, cable_type=self.cable_type,
+                          address_framing=self.address_framing, **kw)
             ecu_id = kwp.connect(self.ecu_address)
             return kwp, ecu_id
 

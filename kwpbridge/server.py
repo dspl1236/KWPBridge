@@ -64,11 +64,13 @@ class KWPServer:
         protocol:       str        = PROTO_AUTO,
         detect_attempts: int       = 2,
         bauds:          list[int] | None = None,
+        address_framing: str            = "7O1",
     ):
         self.serial_port    = serial_port
         self._groups_user_set = bool(groups)
         self.groups         = groups or [1, 2, 3, 4]
         self.bauds          = bauds
+        self.address_framing = address_framing
         self.ecu_address    = ecu_address
         self.cable_type     = cable_type
         self.tcp_port       = tcp_port
@@ -160,6 +162,7 @@ class KWPServer:
                         max_attempts   = self.detect_attempts,
                         on_status      = self._on_detect_status,
                         bauds          = self.bauds,
+                        address_framing = self.address_framing,
                     )
                     result = detector.run()
 

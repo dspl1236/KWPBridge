@@ -138,6 +138,9 @@ def main():
     parser.add_argument("--ecu-address", type=lambda x: int(x, 0),
                         default=ADDR_ENGINE,
                         help=f"ECU address (default: 0x{ADDR_ENGINE:02X} = engine)")
+    parser.add_argument("--address-framing", choices=("7O1", "8N1"), default="7O1",
+                        help="5-baud address framing for dumb cables: 7O1 (ISO 9141, default) or "
+                             "8N1 (Bosch ME7 ignores parity; needed for 0x11/0x33 on ME7)")
     parser.add_argument("--list-ports", action="store_true",
                         help="List available serial ports and exit")
     parser.add_argument("--scan", action="store_true",
@@ -178,6 +181,7 @@ def main():
         protocol         = args.protocol,
         detect_attempts  = args.detect_attempts,
         bauds            = args.baud,
+        address_framing  = args.address_framing,
     )
 
     proto_desc = {
