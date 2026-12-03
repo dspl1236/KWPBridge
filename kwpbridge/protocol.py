@@ -53,6 +53,30 @@ from .ecu_defs   import find_ecu_def, get_cell_label, get_fault_description
 log = logging.getLogger(__name__)
 
 
+# 5-baud address framing.  7O1 (7 data bits, odd parity) is the ISO 9141 /
+# KW1281 convention and stays the default for all modules.  The Bosch ME7
+# 5-baud receiver instead samples start + 8 bit times and compares the whole
+# byte with its address table, ignoring parity (NefMoto/NefMotoOpenSource#125,
+# docs/KWP2000.md), so ME7 needs 8N1 (bit 7 = 0).  The two differ only for
+# addresses with an even number of 1 bits: 0x01, 0x02, 0x15, 0x25 are the
+# same either way; 0x03, 0x11, 0x17, 0x33 are not.  Bench, VAGFlasher on a
+# 4B0906018CM: 0x33 as 7O1 (= 0xB3 on the wire) got no sync, as 8N1 it woke
+# with key bytes E9 8F.
+ADDRESS_FRAMINGS = ("7O1", "8N1")
+
+
+def address_frame(address: int, framing: str = "7O1") -> list[int]:
+    """Line levels (1 = idle/high) for one 5-baud address byte, start to stop."""
+    if not 0 <= address <= 0x7F:
+        raise ValueError(f"5-baud address 0x{address:02X} out of range (0x00-0x7F)")
+    if framing == "8N1":
+        return [0] + [(address >> i) & 1 for i in range(8)] + [1]
+    if framing == "7O1":
+        bits = [(address >> i) & 1 for i in range(7)]
+        return [0] + bits + [1 - (sum(bits) & 1)] + [1]
+    raise ValueError(f"address framing must be one of {ADDRESS_FRAMINGS}")
+
+
 class KWPError(Exception):
     """KWP1281 communication error."""
 
@@ -75,7 +99,11 @@ class KWP1281:
         cable_type: str   = CABLE_AUTO,
         baud:       int   = KWP_BAUD,
         timeout:    float = BYTE_TIMEOUT,
+        address_framing: str = "7O1",
     ):
+        if address_framing not in ADDRESS_FRAMINGS:
+            raise ValueError(f"address_framing must be one of {ADDRESS_FRAMINGS}")
+        self.address_framing = address_framing
         self.port       = port
         self.cable_type = cable_type
         self.baud       = baud
@@ -165,8 +193,8 @@ class KWP1281:
         The port is opened once at the working baud rate and stays open:
         the ECU's sync byte arrives 60-300 ms after the stop bit, and
         reopening the port would discard it.  The address byte is bit-
-        banged through the break condition (7 data bits, odd parity, 200 ms
-        per bit).  If the driver cannot hold a break, a write at 5 baud is
+        banged through the break condition (``address_framing``: 7O1 by
+        default, or 8N1; 200 ms per bit).  If the driver cannot hold a break, a write at 5 baud is
         tried instead (an FTDI cannot do that; some CH340 drivers can).
         """
         log.info("Performing 5-baud software init (dumb cable)")
@@ -186,22 +214,23 @@ class KWP1281:
         self._finish_init()
 
     def _slow_init_break(self, address: int):
-        """Bit-bang the 5-baud address byte: start, 7 data bits LSB first,
-        odd parity, stop.  break=True pulls the K-line low."""
-        bits = [(address >> i) & 1 for i in range(7)]
-        parity = 1 - (sum(bits) & 1)          # odd parity
-        for level in [0] + bits + [parity] + [1]:
+        """Bit-bang the 5-baud address byte, LSB first; break=True pulls the
+        K-line low.  7O1: start, 7 data bits, odd parity, stop.  8N1: start,
+        8 data bits (bit 7 = 0), stop."""
+        for level in address_frame(address, self.address_framing):
             self._ser.break_condition = (level == 0)
             time.sleep(KWP1281_BIT_TIME)
         self._ser.break_condition = False
 
     def _slow_init_baud5(self, address: int):
-        """Fallback: write the address at 5 baud, 7 data bits, odd parity.
+        """Fallback: write the address at 5 baud in ``address_framing``.
         Reopens the port, so the sync byte can be lost on slow drivers."""
         self._ser.close()
+        seven = self.address_framing == "7O1"
         self._ser = serial.Serial(
             port=self.port, baudrate=5,
-            bytesize=7, parity=serial.PARITY_ODD,
+            bytesize=7 if seven else 8,
+            parity=serial.PARITY_ODD if seven else serial.PARITY_NONE,
             stopbits=1, timeout=INIT_TIMEOUT)
         self._ser.write(bytes([address]))
         self._ser.flush()

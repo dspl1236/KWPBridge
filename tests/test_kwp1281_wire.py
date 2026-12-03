@@ -80,10 +80,14 @@ class FakeECU:
                 self._deferred = b"\x55" + self.keys
                 self._phase = "init"
 
+    receiver = "7O1"    # "8N1": Bosch ME7 style, 8 bits compared, parity ignored
+
     def _decode_addr(self):
         lv = [0 if b else 1 for b in self.break_log[:10]]
         if lv[0] != 0 or lv[9] != 1:
             return None
+        if self.receiver == "8N1":
+            return sum(b << i for i, b in enumerate(lv[1:9]))     # whole byte, bit 7 included
         bits = lv[1:8]
         if (sum(bits) + lv[8]) % 2 != 1:
             return None                     # bad parity
@@ -326,3 +330,40 @@ class TestBlocks:
         kwp.disconnect()
         assert ports[0].tester_blocks[-1][1] == BLK_END
         assert ports[0].is_open is False
+
+
+class TestAddressFraming:
+    """7O1 stays the default; 8N1 for the Bosch ME7 receiver (NefMoto#125)."""
+
+    def test_frames(self):
+        from kwpbridge.protocol import address_frame
+        assert address_frame(0x01, "7O1") == address_frame(0x01, "8N1")      # odd 1-count: same
+        seven, eight = address_frame(0x33, "7O1"), address_frame(0x33, "8N1")
+        assert seven[8] == 1 and eight[8] == 0                              # bit 7: parity vs 0
+        assert sum(b << i for i, b in enumerate(eight[1:9])) == 0x33
+        with pytest.raises(ValueError):
+            address_frame(0x91, "8N1")
+        with pytest.raises(ValueError):
+            address_frame(0x01, "7E1")
+
+    def test_default_unchanged(self, ecu):
+        ports = ecu()
+        kwp = KWP1281("COMX", cable_type=CABLE_FTDI)
+        assert kwp.address_framing == "7O1"
+        kwp.connect()
+        assert ports[0].break_log == init_levels(ADDR_ENGINE)
+        kwp.disconnect()
+
+    def test_me7_receiver_needs_8n1_at_0x11(self, ecu, monkeypatch):
+        monkeypatch.setattr(FakeECU, "receiver", "8N1")
+        ecu(answers_at={0x11})
+        with pytest.raises(Exception):
+            KWP1281("COMX", cable_type=CABLE_FTDI).connect(0x11)           # 7O1 sends 0x91
+        ecu(answers_at={0x11})
+        kwp = KWP1281("COMX", cable_type=CABLE_FTDI, address_framing="8N1")
+        kwp.connect(0x11)
+        kwp.disconnect()
+
+    def test_bad_framing_refused(self):
+        with pytest.raises(ValueError):
+            KWP1281("COMX", address_framing="7N1")
